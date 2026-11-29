@@ -1,9 +1,11 @@
 """Read-only summary of a personal measurement result."""
 import argparse
 import csv
+from collections import defaultdict
 import json
 import math
 from pathlib import Path
+import statistics
 import sys
 
 import yaml
@@ -23,6 +25,28 @@ def number(value, unit="", digits=2):
 
 def gib(value):
     return number(None if value is None else float(value) / 1024**3, " GiB", 3)
+
+
+def temperature_by_order(path):
+    """Summarize valid CPU package samples in CSV order."""
+    samples = defaultdict(list)
+    try:
+        stream = path.open(newline="", encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    with stream:
+        for row in csv.DictReader(stream):
+            order = row.get("order")
+            if not order or row.get("cpu_temp_status") not in ("ok", "partial"):
+                continue
+            try:
+                value = float(row.get("cpu_temp_c"))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                samples[order].append(value)
+    return {order: (values[0], statistics.mean(values), max(values))
+            for order, values in samples.items()}
 
 
 def find_folder(base, ident=None):
@@ -59,6 +83,7 @@ def show(folder):
     items = [(row, next((c for c in conditions if str(c.get("order")) == row.get("order")), {})) for row in rows]
     result_orders = {row.get("order") for row in rows}
     items.extend(({}, c) for c in conditions if str(c.get("order")) not in result_orders)
+    temperatures = temperature_by_order(folder / "monitor.csv")
     for row, condition in items:
         test = row.get("test", condition.get("test", "미기록"))
         threads = row.get("threads", condition.get("threads", "미기록"))
@@ -76,6 +101,11 @@ def show(folder):
         print("  준비 시간           : " + number(loading.get("startup_to_warmup_s"), "초", 3))
         print("  CPU 평균 / 관측 최대: " + number(condition.get("avg_cpu_percent"), "%") + " / " + number(condition.get("max_cpu_percent"), "%"))
         print("  평균 보고 클럭      : " + number(condition.get("frequency", {}).get("mean_sample_avg_mhz"), " MHz"))
+        order = row.get("order", str(condition.get("order", "")))
+        values = temperatures.get(order, (None, None, None))
+        print("  CPU 온도 시작 / 평균 / 최고: " + " / ".join(
+            number(value, " °C") if value is not None else "" for value in values
+        ))
         memory = condition.get("memory", {})
         print("  RSS 평균 / 관측 최대: " + gib(memory.get("mean_sample_rss_bytes")) + " / " + gib(memory.get("max_observed_rss_bytes")))
         print("  스왑 관측 최대      : " + gib(memory.get("max_observed_swap_bytes")))

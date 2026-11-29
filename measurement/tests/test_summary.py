@@ -33,6 +33,27 @@ class SummaryTests(unittest.TestCase):
         self.result();rc,out,err=self.run_summary()
         self.assertEqual(rc,0);self.assertIn('미기록',out);self.assertIn('80.00 ± 1.00',out)
         self.assertNotIn('0 bytes',out)
+    def test_temperature_uses_first_valid_sample_per_order(self):
+        result = self.result()
+        (result / "monitor.csv").write_text(
+            "order,cpu_temp_c,cpu_temp_status\n"
+            "1,99,read_error\n1,,ok\n1,nan,ok\n1,no,ok\n"
+            "1,40,partial\n2,100,ok\n1,60,ok\n"
+        )
+        rc, out, _ = self.run_summary()
+        self.assertEqual(rc, 0)
+        self.assertIn("40.00 °C / 50.00 °C / 60.00 °C", out)
+
+    def test_temperature_is_blank_for_legacy_and_failed_samples(self):
+        result = self.result()
+        for contents in ("order,pid\n1,99\n",
+                         "order,cpu_temp_c,cpu_temp_status\n1,90,sensor_not_found\n"):
+            with self.subTest(contents=contents):
+                (result / "monitor.csv").write_text(contents)
+                rc, out, _ = self.run_summary()
+                self.assertEqual(rc, 0)
+                self.assertIn("CPU 온도 시작 / 평균 / 최고:  /  / \n", out)
+
     def test_zero_and_unconfirmed_io_remain_distinct(self):
         c={'order':1,'test':'pp512','io_and_faults':{'io_read_bytes':{'last_observed_total':0,'final_observed':False,'last_observed_elapsed_s':3},'major_faults':{'last_observed_total':0,'final_observed':True}}}
         self.result(meta={'finished':'yes','ok':1,'failed':0,'cpu_monitor':{'conditions':[c]}})
