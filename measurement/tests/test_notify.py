@@ -17,8 +17,10 @@ class NotifyTests(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(request.get_method(), "POST")
         self.assertEqual(request.get_header("User-agent"), "pp8-worker")
-        self.assertEqual(len(json.loads(request.data)["content"]), 2000)
-        self.assertEqual(json.loads(request.data)["allowed_mentions"], {"parse": []})
+        content = json.loads(request.data)["content"]
+        self.assertEqual(len(content), 2000)
+        self.assertTrue(content.startswith("@everyone\n"))
+        self.assertEqual(json.loads(request.data)["allowed_mentions"], {"parse": ["everyone"]})
 
     def test_error_log_hides_webhook_url(self):
         url = "https://discord.test/hook/secret-token"

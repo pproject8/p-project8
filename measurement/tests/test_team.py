@@ -101,7 +101,7 @@ class TeamQueueTests(unittest.TestCase):
         ident = self.submit()
         sent = []
         def fake(request, timeout):
-            sent.append(json.loads(request.data)["content"])
+            sent.append(json.loads(request.data)["content"].removeprefix("@everyone\n"))
             return contextlib.nullcontext()
         with patch("worker.run_monitored", side_effect=bench), \
                 patch("notify.urllib.request.urlopen", side_effect=urlopen or fake), \
