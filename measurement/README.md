@@ -91,11 +91,28 @@ Windows 등 비Linux 환경에서는 기존 벤치마크 실행을 유지하지�
 
 ### CPU 코어 고정 요청
 
-Linux 요청에 `cpus: ["0-7", "8-15"]`를 추가하면 각 CPU 집합마다 Prefill과 Decode 조건을 실행합니다. `threads`와 `load_mode` 조합마다 `cpus` 개수만큼 조건이 늘어납니다. `"0,2-3"`처럼 쉼표와 범위도 사용할 수 있습니다. CPU 번호는 실행 장비의 논리 CPU 번호를 확인해 지정합니다.
+Linux 요청에 `cpus: ["0-7", "8-15"]`를 추가합니다.
+워커는 각 CPU 집합에서 Prefill과 Decode 조건을 실행합니다.
+`threads`와 `load_mode` 조합에 CPU 집합 수를 곱합니다.
+`"0,2-3"`처럼 쉼표와 범위도 사용할 수 있습니다.
+CPU 번호는 실행 장비의 논리 CPU 번호로 지정합니다.
 
-각 llama-bench 명령은 `taskset -c <집합>`으로 시작합니다. `results.csv`, `monitor.csv`, `loading.csv`와 조건별 메타데이터에 `cpus`가 기록되고 `./summary`에서도 집합을 표시합니다. 실행 중 `taskset -pc <PID>`로 실제 허용 CPU를 확인할 수 있습니다. 존재하지 않거나 워커에 허용되지 않은 CPU와 잘못된 형식은 제출 시와 실행 전에 거부합니다. `taskset`이 필요합니다.
+워커는 측정 명령 앞에 `taskset -c <집합>`을 붙입니다.
+결과 CSV와 조건별 메타데이터에 `cpus`를 기록합니다.
+대상 CSV는 `results.csv`, `monitor.csv`, `loading.csv`입니다.
+`./summary`도 CPU 집합을 표시합니다.
+실행 중 `taskset -pc <PID>`로 허용 CPU를 확인할 수 있습니다.
+워커는 잘못된 형식과 허용되지 않은 CPU를 실행 전에 거부합니다.
+제출 단계에서도 같은 값을 검사합니다. Linux의 `taskset`이 필요합니다.
 
-`cpus`를 생략하면 기존 명령과 CSV 열을 유지합니다. 코어 고정 범위는 llama-bench의 로딩, 워밍업, Prefill과 Decode입니다. 별도로 실행하는 TTFT와 로딩 전용 도구는 기존 설정으로 실행됩니다. 코어 고정 TPS만 검증하려면 요청에 `ttft: false`, `measure_loading: false`를 함께 지정합니다. workspace 요청 검증기 지원은 workspace #21에서 다룹니다.
+`cpus`를 생략하면 워커는 기존 명령과 CSV 열을 유지합니다.
+코어 고정은 측정용 llama-bench 프로세스 전체에 적용합니다.
+이 범위에는 로딩, 내부 워밍업, Prefill과 Decode가 들어갑니다.
+`warmup_s` 사전 워밍업은 기존처럼 코어 고정 없이 먼저 실행합니다.
+별도 TTFT와 로딩 전용 도구도 기존 실행 조건을 유지합니다.
+코어 고정 처리량만 검증할 때는 두 보조 측정을 끕니다.
+요청에 `ttft: false`, `measure_loading: false`를 지정합니다.
+workspace 요청 검증기 지원은 workspace #21에서 다룹니다.
 
 ### CPU 클럭 기록과 해석
 
@@ -132,7 +149,7 @@ python3 -m venv .venv
 
 ## 디스코드 알림
 
-공용 워커는 `settings.yaml` 에 `discord_webhook_url` 이 있으면 요청 시작(요청 ID, 제출자, 조건 수), 종료(done, partial, failed와 소요 시간), 조건 실패와 시간 초과(요청당 처음 3건, 나머지는 종료 알림에 개수로)를 그 웹훅으로 보냅니다. 메시지의 멘션은 막아 둡니다. 설정이 없으면 알림 없이 측정만 합니다. 전송이 실패해도 측정은 계속되고, 워커 로그에는 예외 종류와 상태 코드만 남깁니다. 웹훅 URL은 비밀 값이므로 커밋하지 않습니다.
+공용 워커와 개인 직접 실행(`worker.py`)은 `settings.yaml` 에 `discord_webhook_url` 이 있으면 요청 시작(요청 ID, 제출자, 조건 수), 종료(done, partial, failed와 소요 시간), 조건 실패와 시간 초과(요청당 처음 3건, 나머지는 종료 알림에 개수로)를 그 웹훅으로 보냅니다. 개인 설정에 키가 없으면 `/srv/pp8/settings.yaml` 의 값을 쓰고, 빈 값이면 알림을 끕니다. 시작과 종료 알림만 `@everyone` 으로 팀 전원을 부르고, 그 밖의 멘션은 막아 둡니다. 설정이 없으면 알림 없이 측정만 합니다. 전송이 실패해도 측정은 계속되고, 워커 로그에는 예외 종류와 상태 코드만 남깁니다. 웹훅 URL은 비밀 값이므로 커밋하지 않습니다.
 
 ## 기존 공용 환경의 Git 전환
 

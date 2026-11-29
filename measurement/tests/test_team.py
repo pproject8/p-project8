@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import team
+import notify
 
 
 class TeamQueueTests(unittest.TestCase):
@@ -101,7 +102,11 @@ class TeamQueueTests(unittest.TestCase):
         ident = self.submit()
         sent = []
         def fake(request, timeout):
-            sent.append(json.loads(request.data)["content"])
+            data = json.loads(request.data)
+            text = data["content"].removeprefix("@everyone\n")
+            for e in data.get("embeds", []):
+                text += "\n".join([e["title"]] + [f"{f['name']}: {f['value']}" for f in e["fields"]])
+            sent.append(text)
             return contextlib.nullcontext()
         with patch("worker.run_monitored", side_effect=bench), \
                 patch("notify.urllib.request.urlopen", side_effect=urlopen or fake), \
@@ -112,7 +117,7 @@ class TeamQueueTests(unittest.TestCase):
     def test_webhook_gets_start_and_end_with_outcome_and_elapsed(self):
         ident, sent = self.run_with_webhook(self.success)
         self.assertEqual(len(sent), 2)
-        self.assertIn(ident, sent[0]); self.assertIn("제출자:", sent[0]); self.assertIn("조건: 2개", sent[0])
+        self.assertIn(ident, sent[0]); self.assertIn("제출자:", sent[0]); self.assertIn("조건 수: 2", sent[0])
         self.assertIn("결과: done", sent[1]); self.assertIn("소요 시간:", sent[1])
 
     def test_webhook_gets_risk_signal_for_failed_and_timed_out_conditions(self):
@@ -126,6 +131,19 @@ class TeamQueueTests(unittest.TestCase):
         self.assertEqual(len(risks), 2)
         self.assertIn("종료 코드 1", risks[0]); self.assertIn("시간 초과", risks[1])
         self.assertIn("결과: failed", sent[-1])
+
+    def test_failure_before_start_notice_does_not_ping_everyone(self):
+        ident = self.submit()
+        self.settings["discord_webhook_url"] = "https://discord.test/hook"
+        payloads = []
+        def fake(request, timeout):
+            payloads.append(json.loads(request.data)); return contextlib.nullcontext()
+        with patch("worker.sha256_file", side_effect=OSError("disk")), \
+                patch("notify.urllib.request.urlopen", side_effect=fake), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            team.process_one(self.base / "queue" / (ident + ".yaml"), self.settings, self.base)
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["allowed_mentions"], {"parse": []})
 
     def test_partial_outcome_reaches_webhook(self):
         calls = iter([False, True])
@@ -160,23 +178,23 @@ class TeamQueueTests(unittest.TestCase):
             ident = team.submit(args, self.settings, self.base)
         sent = []
         with patch("worker.run_monitored", side_effect=lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 1, "", "bad")), \
-                patch("notify.send", side_effect=lambda settings, text: sent.append(text)), \
+                patch("notify.send", side_effect=lambda settings, text, **kw: sent.append(text)), \
                 contextlib.redirect_stdout(io.StringIO()):
             team.process_one(self.base / "queue" / (ident + ".yaml"), self.settings, self.base)
-        self.assertEqual(sum(m.startswith("위험 신호") for m in sent), team.RISK_NOTICE_LIMIT)
+        self.assertEqual(sum(m.startswith("위험 신호") for m in sent), notify.RISK_NOTICE_LIMIT)
         self.assertIn("실패 조건: 6개", sent[-1])
 
     def test_risk_notice_names_load_mode(self):
         notices = []
-        with patch("notify.send", side_effect=lambda settings, text: notices.append(text)):
-            team.risk_notifier({}, "req")(dict(order=2, total=4, test="tg4", threads=1, reason="시간 초과", load_mode="dio"))
+        with patch("notify.send", side_effect=lambda settings, text, **kw: notices.append(text)):
+            notify.risk_notifier({}, "req")(dict(order=2, total=4, test="tg4", threads=1, reason="시간 초과", load_mode="dio"))
         self.assertIn("스레드 1 dio 실패 (시간 초과)", notices[0])
 
     def test_interrupt_before_finish_defers_end_notice_to_recovery(self):
         ident = self.submit()
         sent = []
         with patch("team.run_request", side_effect=KeyboardInterrupt), \
-                patch("notify.send", side_effect=lambda settings, text: sent.append(text)), \
+                patch("notify.send", side_effect=lambda settings, text, **kw: sent.append(text)), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
             team.process_one(self.base / "queue" / (ident + ".yaml"), self.settings, self.base)
         self.assertTrue(sent[-1].startswith("측정 중단"))

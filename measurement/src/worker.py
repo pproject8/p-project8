@@ -1,5 +1,6 @@
 import csv
 import datetime
+import getpass
 import hashlib
 import io
 import json
@@ -9,9 +10,11 @@ import random
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import yaml
+import notify
 from cpu_monitor import MONITOR_FIELDS, run_monitored
 from cpu_affinity import validate_cpus
 from ttft import run_ttft, validate_options, METHOD as TTFT_METHOD
@@ -39,8 +42,33 @@ def build_combos(req):
             for cpus in req.get('cpus', [None])]
 
 
-def condition_count(req):
-    return len(build_combos(req))
+def validate_warmup(req):
+    w = req.get("warmup_s", 0)
+    if isinstance(w, bool) or not isinstance(w, int) or w < 0:
+        raise ValueError("warmup_s는 0 이상의 정수여야 합니다")
+
+
+# 측정 조건과 무관하게 무거운 고정 부하로 터보 구간을 소진한다 (#64).
+WARMUP_PROMPT = 512
+
+
+def run_warmup(bench, model, req, seconds, log, clock=time.monotonic):
+    threads = max(as_list(req["threads"]))
+    cmd = [str(bench), "-m", str(model), "-p", str(WARMUP_PROMPT), "-n", "0",
+           "-t", str(threads), "-r", "1", "-o", "csv"]
+    log.write(f"[warmup] {seconds}초 이상: {' '.join(cmd)}\n")
+    start, runs, status = clock(), 0, "ok"
+    while clock() - start < seconds:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 600)
+        runs += 1
+        if result.returncode != 0:
+            # 즉시 실패하는 벤치를 시간이 찰 때까지 반복 호출하지 않는다.
+            status = "failed"
+            log.write(f"  워밍업 실패 (종료 코드 {result.returncode})\n{result.stderr}\n")
+            break
+    log.flush()
+    return {"requested_s": seconds, "elapsed_s": round(clock() - start, 3), "runs": runs,
+            "threads": threads, "prompt_tokens": WARMUP_PROMPT, "status": status}
 
 
 def make_combos(req):
@@ -130,11 +158,12 @@ def write_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def run_request(request_path, settings, req_id=None, on_condition_failed=None):
+def run_request(request_path, settings, req_id=None, on_condition_failed=None, on_start=None):
     request_path = Path(request_path)
     req = load_yaml(request_path)
     validate_loading(req)
     validate_options(req,settings)
+    validate_warmup(req)
     validate_cpus(req)
     cpu_fields = ['cpus'] if 'cpus' in req else []
     fields=FIELDS+(['load_mode'] if 'load_mode' in req else [])+cpu_fields
@@ -236,6 +265,8 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
         random.Random(meta["seed"]).shuffle(combos)
     write_json(out_dir / "meta.json", meta)
     print(f"요청 {req_id}: 총 {len(combos)}개 조건")
+    if on_start:
+        on_start(req_id, req, len(combos), meta)
 
     def report_failure(context, mode, reason):
         if on_condition_failed:
@@ -243,6 +274,10 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
                                  "load_mode": mode if 'load_mode' in req else None})
 
     with open(out_dir / "run.log", "w", encoding="utf-8") as log:
+        if req.get("warmup_s", 0) > 0:
+            print(f"워밍업 {req['warmup_s']}초 (결과 버림)", flush=True)
+            meta["warmup"] = run_warmup(bench, model, req, req["warmup_s"], log)
+            write_json(out_dir / "meta.json", meta)
         for i, (p, n, t, mode, cpus) in enumerate(combos, 1):
             cmd = [str(bench), "-m", str(model), "-p", str(p), "-n", str(n),
                    "-t", str(t), "-r", str(req["repeat"]), "-o", "csv", "--progress"]
@@ -340,6 +375,53 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
 
 
 
+def read_results(folder):
+    try:
+        with open(Path(folder) / "results.csv", newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+    except (OSError, csv.Error, ValueError):
+        # 알림용 요약이라 깨진 결과 파일 때문에 워커를 멈추지 않는다.
+        return []
+
+
+def outcome_from_meta(meta):
+    if meta.get("ok", 0) == 0:
+        return "failed"
+    return "partial" if meta.get("failed") else "done"
+
+
+def run_direct(request_path, settings):
+    """개인 직접 실행에서만 알린다. 공용 워커는 team.process_one이 알린다 (#75)."""
+    settings = notify.with_shared_webhook(settings)
+    req = load_yaml(request_path)
+    req_id = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{req.get('name', Path(request_path).stem)}"
+    meta_path = Path(settings.get("work_dir", "work")) / "results" / req_id / "meta.json"
+    started = None
+
+    def on_start(ident, request, conditions, meta):
+        nonlocal started
+        started = time.monotonic()
+        notify.notify_start(settings, ident, getpass.getuser(), request, conditions, meta)
+
+    try:
+        run_request(request_path, settings, req_id=req_id, on_start=on_start,
+                    on_condition_failed=notify.risk_notifier(settings, req_id))
+    except BaseException as exc:
+        if started is not None:
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = {}
+            # 보조 측정 중 중단돼도 끝난 TPS는 공용 워커처럼 보존된 결과로 알린다.
+            state = outcome_from_meta(meta) if meta.get("finished") else "failed"
+            notify.notify_end(settings, req_id, state, started, f"{type(exc).__name__}: {exc}", meta,
+                              rows=read_results(meta_path.parent))
+        raise
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    notify.notify_end(settings, req_id, outcome_from_meta(meta), started, meta=meta,
+                      rows=read_results(meta_path.parent))
+
+
 if __name__ == "__main__":
     request = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
-    run_request(request, load_yaml("settings.yaml"))
+    run_direct(request, load_yaml("settings.yaml"))

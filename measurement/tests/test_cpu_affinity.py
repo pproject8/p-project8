@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import csv
 import io
@@ -90,7 +91,7 @@ class AffinityWorkerTests(unittest.TestCase):
 
     def test_cpu_sets_multiply_conditions_and_preserve_load_mode_axis(self):
         self.req.update(cpus=['0-7', '8-15'], threads=[2, 4], load_mode=['auto', 'mmap'])
-        self.assertEqual(worker.condition_count(self.req), 16)
+        self.assertEqual(len(worker.build_combos(self.req)), 16)
         folder, bench = self.run_request()
         rows = list(csv.DictReader(io.StringIO((folder/'results.csv').read_text(encoding='utf-8'))))
         self.assertEqual(len(rows), 16)
@@ -114,7 +115,7 @@ class AffinityWorkerTests(unittest.TestCase):
         for name, fields in [('results.csv', worker.FIELDS), ('loading.csv', worker.LOADING_FIELDS),
                              ('monitor.csv', cpu_monitor.MONITOR_FIELDS)]:
             self.assertEqual((folder/name).read_text().splitlines()[0], ','.join(fields))
-        self.assertEqual(worker.condition_count(self.req), 2)
+        self.assertEqual(len(worker.build_combos(self.req)), 2)
 
     def test_invalid_cpus_rejected_before_files_or_launch_in_both_entry_points(self):
         self.req['cpus'] = ['16']
@@ -158,6 +159,74 @@ class AffinityWorkerTests(unittest.TestCase):
         self.assertEqual(commands, [c.args[0] for c in second.call_args_list])
         self.assertEqual(sum(c[2] == '0-7' for c in commands), 4)
         self.assertEqual(sum(c[2] == '8-15' for c in commands), 4)
+
+    def test_warmup_precedes_pinned_conditions_and_stays_out_of_results(self):
+        self.req.update(cpus=['0-7', '8-15'], warmup_s=40)
+        events = []
+        warmup = dict(requested_s=40, elapsed_s=42, runs=2, status='ok')
+        def warm(*args):
+            events.append('warmup')
+            self.assertEqual(args[3], 40)
+            return warmup
+        def bench(cmd, monitor, context, timeout):
+            events.append(context['cpus'])
+            return self.bench(cmd, monitor, context, timeout)
+        with patch('worker.run_warmup', side_effect=warm) as run_warmup:
+            folder, calls = self.run_request(runner=bench)
+        run_warmup.assert_called_once()
+        self.assertEqual(events, ['warmup', '0-7', '8-15', '0-7', '8-15'])
+        self.assertEqual(json.loads((folder/'meta.json').read_text())['warmup'], warmup)
+        rows = list(csv.DictReader(io.StringIO((folder/'results.csv').read_text())))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(calls.call_count, 4)
+        self.assertEqual({r['test'] for r in rows}, {'pp8', 'tg4'})
+
+    def test_direct_run_announces_expanded_conditions_once(self):
+        self.req['cpus'] = ['0-7', '8-15']
+        self.path.write_text(yaml.safe_dump(self.req), encoding='utf-8')
+        settings = {**self.settings, 'discord_webhook_url': ''}
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch('worker.run_monitored', side_effect=self.bench), \
+                patch('notify.notify_start') as start, patch('notify.notify_end') as end:
+            worker.run_direct(self.path, settings)
+        start.assert_called_once()
+        end.assert_called_once()
+        self.assertEqual(start.call_args.args[4], 4)
+        self.assertEqual(start.call_args.args[3]['cpus'], self.req['cpus'])
+        self.assertEqual(end.call_args.args[2], 'done')
+        rows = end.call_args.kwargs['rows']
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({r['cpus'] for r in rows}, set(self.req['cpus']))
+
+    def test_queue_run_preserves_cpu_sets_and_sends_single_start_and_end(self):
+        self.req['cpus'] = ['0-7', '8-15']
+        self.path.write_text(yaml.safe_dump(self.req), encoding='utf-8')
+        base = team.prepare(self.settings)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch('worker.run_monitored', side_effect=self.bench), \
+                patch('notify.notify_start') as start, patch('notify.notify_end') as end:
+            ident = team.submit(argparse.Namespace(request=str(self.path)), self.settings, base)
+            team.process_one(base/'queue'/f'{ident}.yaml', self.settings, base)
+        self.assertTrue((base/'done'/f'{ident}.yaml').exists())
+        start.assert_called_once()
+        end.assert_called_once()
+        self.assertEqual(start.call_args.args[4], 4)
+        self.assertEqual(end.call_args.args[2], 'done')
+        self.assertEqual({r['cpus'] for r in end.call_args.kwargs['rows']}, set(self.req['cpus']))
+
+    def test_invalid_affinity_or_warmup_never_announces_or_starts(self):
+        for extra in [dict(cpus=['16'], warmup_s=40), dict(cpus=['0-7'], warmup_s=-1)]:
+            with self.subTest(extra=extra):
+                self.path.write_text(yaml.safe_dump({**self.req, **extra}), encoding='utf-8')
+                with patch('notify.notify_start') as start, patch('notify.notify_end') as end, \
+                        patch('worker.run_warmup') as warmup, patch('worker.run_monitored') as bench, \
+                        self.assertRaises(ValueError):
+                    worker.run_direct(self.path, {**self.settings, 'discord_webhook_url': ''})
+                start.assert_not_called()
+                end.assert_not_called()
+                warmup.assert_not_called()
+                bench.assert_not_called()
+                self.assertFalse((self.root/'work'/'results').exists())
 
 
 @unittest.skipUnless(sys.platform == 'linux' and shutil.which('taskset'), 'Linux taskset required')
