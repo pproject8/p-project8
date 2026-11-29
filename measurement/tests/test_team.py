@@ -160,7 +160,7 @@ class TeamQueueTests(unittest.TestCase):
             ident = team.submit(args, self.settings, self.base)
         sent = []
         with patch("worker.run_monitored", side_effect=lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 1, "", "bad")), \
-                patch("notify.send", side_effect=lambda settings, text: sent.append(text)), \
+                patch("notify.send", side_effect=lambda settings, text, **kw: sent.append(text)), \
                 contextlib.redirect_stdout(io.StringIO()):
             team.process_one(self.base / "queue" / (ident + ".yaml"), self.settings, self.base)
         self.assertEqual(sum(m.startswith("위험 신호") for m in sent), team.RISK_NOTICE_LIMIT)
@@ -168,7 +168,7 @@ class TeamQueueTests(unittest.TestCase):
 
     def test_risk_notice_names_load_mode(self):
         notices = []
-        with patch("notify.send", side_effect=lambda settings, text: notices.append(text)):
+        with patch("notify.send", side_effect=lambda settings, text, **kw: notices.append(text)):
             team.risk_notifier({}, "req")(dict(order=2, total=4, test="tg4", threads=1, reason="시간 초과", load_mode="dio"))
         self.assertIn("스레드 1 dio 실패 (시간 초과)", notices[0])
 
@@ -176,7 +176,7 @@ class TeamQueueTests(unittest.TestCase):
         ident = self.submit()
         sent = []
         with patch("team.run_request", side_effect=KeyboardInterrupt), \
-                patch("notify.send", side_effect=lambda settings, text: sent.append(text)), \
+                patch("notify.send", side_effect=lambda settings, text, **kw: sent.append(text)), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
             team.process_one(self.base / "queue" / (ident + ".yaml"), self.settings, self.base)
         self.assertTrue(sent[-1].startswith("측정 중단"))

@@ -10,13 +10,14 @@ LIMIT = 2000  # Discord message content limit
 MENTION = "@everyone\n"
 
 
-def send(settings, content):
+def send(settings, content, everyone=False):
     url = settings.get("discord_webhook_url")
     if not url:
         return False
-    # 팀 전원 호출만 허용한다. 요청 YAML과 예외 문구에 섞인 역할, 사용자 멘션은 계속 막는다.
-    content = (MENTION + content)[:LIMIT]
-    body = json.dumps({"content": content, "allowed_mentions": {"parse": ["everyone"]}}).encode("utf-8")
+    # 시작, 종료만 팀 전원을 부른다. 요청 YAML과 예외 문구에 섞인 멘션은 막는다.
+    content = ((MENTION if everyone else "") + content)[:LIMIT]
+    mentions = {"parse": ["everyone"] if everyone else []}
+    body = json.dumps({"content": content, "allowed_mentions": mentions}).encode("utf-8")
     # Discord rejects urllib's default User-Agent.
     request = urllib.request.Request(url, data=body, method="POST",
                                      headers={"Content-Type": "application/json", "User-Agent": "pp8-worker"})
@@ -30,7 +31,7 @@ def send(settings, content):
 
 
 def notify_start(settings, ident, submitter, conditions, repeat):
-    send(settings, f"측정 시작: {ident}\n제출자: {submitter}\n조건: {conditions}개 × 반복 {repeat}회")
+    send(settings, f"측정 시작: {ident}\n제출자: {submitter}\n조건: {conditions}개 × 반복 {repeat}회", everyone=True)
 
 
 RISK_NOTICE_LIMIT = 3  # 조건이 연달아 실패해도 디스코드 속도 제한에 종료 알림이 막히지 않게 한다
@@ -59,7 +60,7 @@ def notify_end(settings, ident, state, started=None, note=None, meta=None):
         lines.append(f"실패 조건: {meta['failed']}개 / 성공 {meta.get('ok', 0)}개")
     if note:
         lines.append(f"사유: {note}")
-    send(settings, "\n".join(lines))
+    send(settings, "\n".join(lines), everyone=True)
 
 
 SHARED_SETTINGS = "/srv/pp8/settings.yaml"

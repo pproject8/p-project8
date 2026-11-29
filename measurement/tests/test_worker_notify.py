@@ -48,7 +48,7 @@ class DirectRunNotifyTests(unittest.TestCase):
         sent = []
         with contextlib.redirect_stdout(io.StringIO()), \
              patch('worker.run_monitored', side_effect=side_effect), \
-             patch('notify.send', side_effect=lambda s, text: sent.append((s.get('discord_webhook_url'), text))):
+             patch('notify.send', side_effect=lambda s, text, **kw: sent.append((s.get('discord_webhook_url'), text))):
             worker.run_direct(self.request, settings or self.settings)
         return sent
 
