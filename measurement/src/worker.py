@@ -13,6 +13,7 @@ from pathlib import Path
 
 import yaml
 from cpu_monitor import MONITOR_FIELDS, run_monitored
+from cpu_affinity import validate_cpus
 from ttft import run_ttft, validate_options, METHOD as TTFT_METHOD
 from model_loading import validate_loading, check_cold_cache_ready, run_loading, METHOD as LOADING_METHOD
 
@@ -33,7 +34,9 @@ def as_list(x):
 
 
 def build_combos(req):
-    return [(p,n,t,mode) for p,n,t in make_combos(req) for mode in req.get('load_mode',['auto'])]
+    return [(p, n, t, mode, cpus) for p, n, t in make_combos(req)
+            for mode in req.get('load_mode', ['auto'])
+            for cpus in req.get('cpus', [None])]
 
 
 def condition_count(req):
@@ -132,7 +135,10 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
     req = load_yaml(request_path)
     validate_loading(req)
     validate_options(req,settings)
-    fields=FIELDS+(['load_mode'] if 'load_mode' in req else [])
+    validate_cpus(req)
+    cpu_fields = ['cpus'] if 'cpus' in req else []
+    fields=FIELDS+(['load_mode'] if 'load_mode' in req else [])+cpu_fields
+    loading_fields = LOADING_FIELDS + cpu_fields
 
     bench = Path(settings["bench_path"])
     model = Path(settings["models_dir"]) / req["model"]
@@ -152,16 +158,16 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
         csv.DictWriter(f, fieldnames=fields).writeheader()
     monitor_csv = out_dir / "monitor.csv"
     with monitor_csv.open("w", newline="", encoding="utf-8") as f:
-        csv.DictWriter(f, fieldnames=MONITOR_FIELDS).writeheader()
+        csv.DictWriter(f, fieldnames=MONITOR_FIELDS + cpu_fields).writeheader()
 
     loading_csv = out_dir / "loading.csv"
     with loading_csv.open("w", newline="", encoding="utf-8") as f:
-        csv.DictWriter(f, fieldnames=LOADING_FIELDS).writeheader()
+        csv.DictWriter(f, fieldnames=loading_fields).writeheader()
 
     def save_loading(context, summary):
         loading = summary.get("loading", {"status": "unavailable"})
         with loading_csv.open("a", newline="", encoding="utf-8") as f:
-            csv.DictWriter(f, fieldnames=LOADING_FIELDS).writerow({**context, **loading})
+            csv.DictWriter(f, fieldnames=loading_fields).writerow({**context, **loading})
         return loading
 
     meta = {
@@ -237,15 +243,19 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
                                  "load_mode": mode if 'load_mode' in req else None})
 
     with open(out_dir / "run.log", "w", encoding="utf-8") as log:
-        for i, (p, n, t, mode) in enumerate(combos, 1):
+        for i, (p, n, t, mode, cpus) in enumerate(combos, 1):
             cmd = [str(bench), "-m", str(model), "-p", str(p), "-n", str(n),
                    "-t", str(t), "-r", str(req["repeat"]), "-o", "csv", "--progress"]
             if 'load_mode' in req:
                 cmd.extend(['-lm',mode])
+            if cpus is not None:
+                cmd = ['taskset', '-c', cpus] + cmd
             log.write(f"[{i}/{len(combos)}] {' '.join(cmd)}\n")
             context = {"request_id": req_id, "order": i,
                        "test": f"pp{p}" if n == 0 else f"tg{n}",
                        "threads": t, "repeat": req["repeat"]}
+            if cpus is not None:
+                context['cpus'] = cpus
             try:
                 result = run_monitored(cmd, monitor_csv, context,
                                        timeout=settings.get("condition_timeout_seconds", 3600))
@@ -282,7 +292,12 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
                 continue
 
             rows = parse_rows(result.stdout, req_id, req["repeat"], i)
-            append_rows(results_csv, [{**row,**({'load_mode':mode} if 'load_mode' in req else {})} for row in rows],fields)
+            for row in rows:
+                if 'load_mode' in req:
+                    row['load_mode'] = mode
+                if cpus is not None:
+                    row['cpus'] = cpus
+            append_rows(results_csv, rows, fields)
             meta["ok"] += 1
             write_json(out_dir / "meta.json", meta)
             log.write("  성공\n")

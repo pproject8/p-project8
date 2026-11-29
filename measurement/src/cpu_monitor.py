@@ -137,7 +137,8 @@ def run_monitored(cmd, monitor_path, context, timeout, interval=1.0):
             # Start elapsed time before launch so short processes include launch latency.
             next_sample = interval
             with Path(monitor_path).open("a", newline="", encoding="utf-8") as output:
-                writer = csv.DictWriter(output, fieldnames=MONITOR_FIELDS)
+                fields = MONITOR_FIELDS + (["cpus"] if "cpus" in context else [])
+                writer = csv.DictWriter(output, fieldnames=fields)
 
                 def sample(process_exited=False):
                     nonlocal samples, last_ticks, last_elapsed, max_percent, error
