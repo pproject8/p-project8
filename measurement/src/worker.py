@@ -9,6 +9,7 @@ import random
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import yaml
@@ -38,6 +39,35 @@ def build_combos(req):
 
 def condition_count(req):
     return len(build_combos(req))
+
+
+def validate_warmup(req):
+    w = req.get("warmup_s", 0)
+    if isinstance(w, bool) or not isinstance(w, int) or w < 0:
+        raise ValueError("warmup_s는 0 이상의 정수여야 합니다")
+
+
+# 측정 조건과 무관하게 무거운 고정 부하로 터보 구간을 소진한다 (#64).
+WARMUP_PROMPT = 512
+
+
+def run_warmup(bench, model, req, seconds, log, clock=time.monotonic):
+    threads = max(as_list(req["threads"]))
+    cmd = [str(bench), "-m", str(model), "-p", str(WARMUP_PROMPT), "-n", "0",
+           "-t", str(threads), "-r", "1", "-o", "csv"]
+    log.write(f"[warmup] {seconds}초 이상: {' '.join(cmd)}\n")
+    start, runs, status = clock(), 0, "ok"
+    while clock() - start < seconds:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=seconds + 600)
+        runs += 1
+        if result.returncode != 0:
+            # 즉시 실패하는 벤치를 시간이 찰 때까지 반복 호출하지 않는다.
+            status = "failed"
+            log.write(f"  워밍업 실패 (종료 코드 {result.returncode})\n{result.stderr}\n")
+            break
+    log.flush()
+    return {"requested_s": seconds, "elapsed_s": round(clock() - start, 3), "runs": runs,
+            "threads": threads, "prompt_tokens": WARMUP_PROMPT, "status": status}
 
 
 def make_combos(req):
@@ -132,6 +162,7 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
     req = load_yaml(request_path)
     validate_loading(req)
     validate_options(req,settings)
+    validate_warmup(req)
     fields=FIELDS+(['load_mode'] if 'load_mode' in req else [])
 
     bench = Path(settings["bench_path"])
@@ -237,6 +268,10 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
                                  "load_mode": mode if 'load_mode' in req else None})
 
     with open(out_dir / "run.log", "w", encoding="utf-8") as log:
+        if req.get("warmup_s", 0) > 0:
+            print(f"워밍업 {req['warmup_s']}초 (결과 버림)", flush=True)
+            meta["warmup"] = run_warmup(bench, model, req, req["warmup_s"], log)
+            write_json(out_dir / "meta.json", meta)
         for i, (p, n, t, mode) in enumerate(combos, 1):
             cmd = [str(bench), "-m", str(model), "-p", str(p), "-n", str(n),
                    "-t", str(t), "-r", str(req["repeat"]), "-o", "csv", "--progress"]
