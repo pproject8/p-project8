@@ -1,5 +1,6 @@
 import csv
 import datetime
+import getpass
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import time
 from pathlib import Path
 
 import yaml
+import notify
 from cpu_monitor import MONITOR_FIELDS, run_monitored
 from ttft import run_ttft, validate_options, METHOD as TTFT_METHOD
 from model_loading import validate_loading, check_cold_cache_ready, run_loading, METHOD as LOADING_METHOD
@@ -360,6 +362,25 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
 
 
 
+def run_direct(request_path, settings):
+    """개인 직접 실행. 공용 워커는 run_request를 바로 부르므로 여기서만 알린다 (#75)."""
+    settings = notify.with_shared_webhook(settings)
+    req = load_yaml(request_path)
+    req_id = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{req.get('name', Path(request_path).stem)}"
+    started = time.monotonic()
+    notify.notify_start(settings, req_id, getpass.getuser(), condition_count(req), req["repeat"])
+    meta_path = Path(settings.get("work_dir", "work")) / "results" / req_id / "meta.json"
+    try:
+        run_request(request_path, settings, req_id=req_id,
+                    on_condition_failed=notify.risk_notifier(settings, req_id))
+    except BaseException as exc:
+        notify.notify_end(settings, req_id, "failed", started, f"{type(exc).__name__}: {exc}")
+        raise
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    state = "failed" if meta.get("ok", 0) == 0 else ("partial" if meta.get("failed") else "done")
+    notify.notify_end(settings, req_id, state, started, meta=meta)
+
+
 if __name__ == "__main__":
     request = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
-    run_request(request, load_yaml("settings.yaml"))
+    run_direct(request, load_yaml("settings.yaml"))

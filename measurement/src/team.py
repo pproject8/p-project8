@@ -12,6 +12,7 @@ import uuid
 
 import yaml
 import notify
+from notify import RISK_NOTICE_LIMIT, notify_end, risk_notifier
 from ttft import validate_options
 from worker import condition_count, load_yaml, run_request
 from model_loading import validate_loading, check_cold_cache_ready
@@ -135,8 +136,7 @@ def process_one(path, settings, base):
     try:
         req = load_yaml(running)
         validate(req, settings)
-        notify.send(settings, f"측정 시작: {path.stem}\n제출자: {req.get('submitted_by', '알 수 없음')}"
-                              f"\n조건: {condition_count(req)}개 × 반복 {req['repeat']}회")
+        notify.notify_start(settings, path.stem, req.get('submitted_by', '알 수 없음'), condition_count(req), req['repeat'])
         run_request(running, settings, req_id=path.stem, on_condition_failed=risk_notifier(settings, path.stem))
         meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
         target = "failed" if meta.get("ok", 0) == 0 else "done"
@@ -169,35 +169,6 @@ def process_one(path, settings, base):
     except (OSError, ValueError):
         meta = {}
     notify_end(settings, path.stem, state, started, error, meta)
-
-
-RISK_NOTICE_LIMIT = 3  # 조건이 연달아 실패해도 디스코드 속도 제한에 종료 알림이 막히지 않게 한다
-
-
-def risk_notifier(settings, ident):
-    sent = 0
-    def send(c):
-        nonlocal sent
-        sent += 1
-        if sent > RISK_NOTICE_LIMIT:
-            return
-        mode = f" {c['load_mode']}" if c.get("load_mode") else ""
-        tail = "\n이후 실패는 종료 알림에 개수로 알립니다" if sent == RISK_NOTICE_LIMIT else ""
-        notify.send(settings, f"위험 신호: {ident}\n조건 {c['order']}/{c['total']} {c['test']} 스레드 {c['threads']}{mode}"
-                              f" 실패 ({c['reason']}){tail}")
-    return send
-
-
-def notify_end(settings, ident, state, started=None, note=None, meta=None):
-    lines = [f"측정 종료: {ident}", f"결과: {state}"]
-    if started is not None:
-        minutes, seconds = divmod(int(time.monotonic() - started), 60)
-        lines.append(f"소요 시간: {minutes}분 {seconds}초")
-    if meta and meta.get("failed"):
-        lines.append(f"실패 조건: {meta['failed']}개 / 성공 {meta.get('ok', 0)}개")
-    if note:
-        lines.append(f"사유: {note}")
-    notify.send(settings, "\n".join(lines))
 
 
 def worker(settings, base, once=False):
