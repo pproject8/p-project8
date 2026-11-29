@@ -14,7 +14,9 @@ def send(settings, content, everyone=False):
     url = settings.get("discord_webhook_url")
     if not url:
         return False
-    # 시작, 종료만 팀 전원을 부른다. 요청 YAML과 예외 문구에 섞인 멘션은 막는다.
+    # 시작, 종료만 팀 전원을 부르고 그 밖의 멘션은 막는다.
+    # 본문의 @everyone, @here는 끊어서 접두 멘션만 울리게 한다.
+    content = content.replace("@everyone", "@\u200beveryone").replace("@here", "@\u200bhere")
     content = ((MENTION if everyone else "") + content)[:LIMIT]
     mentions = {"parse": ["everyone"] if everyone else []}
     body = json.dumps({"content": content, "allowed_mentions": mentions}).encode("utf-8")
@@ -51,7 +53,7 @@ def risk_notifier(settings, ident):
     return notice
 
 
-def notify_end(settings, ident, state, started=None, note=None, meta=None):
+def notify_end(settings, ident, state, started=None, note=None, meta=None, everyone=True):
     lines = [f"측정 종료: {ident}", f"결과: {state}"]
     if started is not None:
         minutes, seconds = divmod(int(time.monotonic() - started), 60)
@@ -60,7 +62,7 @@ def notify_end(settings, ident, state, started=None, note=None, meta=None):
         lines.append(f"실패 조건: {meta['failed']}개 / 성공 {meta.get('ok', 0)}개")
     if note:
         lines.append(f"사유: {note}")
-    send(settings, "\n".join(lines), everyone=True)
+    send(settings, "\n".join(lines), everyone=everyone)
 
 
 SHARED_SETTINGS = "/srv/pp8/settings.yaml"
@@ -73,6 +75,9 @@ def with_shared_webhook(settings, shared=None):
     try:
         with open(shared or SHARED_SETTINGS, encoding="utf-8") as f:
             url = (yaml.safe_load(f) or {}).get("discord_webhook_url")
-    except (OSError, yaml.YAMLError, AttributeError):
+    except FileNotFoundError:
+        return settings
+    except (OSError, yaml.YAMLError, AttributeError) as exc:
+        print(f"공용 설정을 읽지 못해 알림 없이 측정합니다: {type(exc).__name__}", file=sys.stderr, flush=True)
         return settings
     return {**settings, "discord_webhook_url": url} if url else settings

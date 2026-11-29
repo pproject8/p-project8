@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 import team
+import notify
 
 
 class TeamQueueTests(unittest.TestCase):
@@ -163,13 +164,13 @@ class TeamQueueTests(unittest.TestCase):
                 patch("notify.send", side_effect=lambda settings, text, **kw: sent.append(text)), \
                 contextlib.redirect_stdout(io.StringIO()):
             team.process_one(self.base / "queue" / (ident + ".yaml"), self.settings, self.base)
-        self.assertEqual(sum(m.startswith("위험 신호") for m in sent), team.RISK_NOTICE_LIMIT)
+        self.assertEqual(sum(m.startswith("위험 신호") for m in sent), notify.RISK_NOTICE_LIMIT)
         self.assertIn("실패 조건: 6개", sent[-1])
 
     def test_risk_notice_names_load_mode(self):
         notices = []
         with patch("notify.send", side_effect=lambda settings, text, **kw: notices.append(text)):
-            team.risk_notifier({}, "req")(dict(order=2, total=4, test="tg4", threads=1, reason="시간 초과", load_mode="dio"))
+            notify.risk_notifier({}, "req")(dict(order=2, total=4, test="tg4", threads=1, reason="시간 초과", load_mode="dio"))
         self.assertIn("스레드 1 dio 실패 (시간 초과)", notices[0])
 
     def test_interrupt_before_finish_defers_end_notice_to_recovery(self):

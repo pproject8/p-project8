@@ -159,7 +159,7 @@ def write_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
-def run_request(request_path, settings, req_id=None, on_condition_failed=None):
+def run_request(request_path, settings, req_id=None, on_condition_failed=None, on_start=None):
     request_path = Path(request_path)
     req = load_yaml(request_path)
     validate_loading(req)
@@ -263,6 +263,8 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
         random.Random(meta["seed"]).shuffle(combos)
     write_json(out_dir / "meta.json", meta)
     print(f"요청 {req_id}: 총 {len(combos)}개 조건")
+    if on_start:
+        on_start(req_id, req, len(combos))
 
     def report_failure(context, mode, reason):
         if on_condition_failed:
@@ -362,23 +364,40 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None):
 
 
 
+def outcome_from_meta(meta):
+    if meta.get("ok", 0) == 0:
+        return "failed"
+    return "partial" if meta.get("failed") else "done"
+
+
 def run_direct(request_path, settings):
-    """개인 직접 실행. 공용 워커는 run_request를 바로 부르므로 여기서만 알린다 (#75)."""
+    """개인 직접 실행에서만 알린다. 공용 워커는 team.process_one이 알린다 (#75)."""
     settings = notify.with_shared_webhook(settings)
     req = load_yaml(request_path)
     req_id = f"{datetime.datetime.now():%Y%m%d-%H%M%S}-{req.get('name', Path(request_path).stem)}"
-    started = time.monotonic()
-    notify.notify_start(settings, req_id, getpass.getuser(), condition_count(req), req["repeat"])
     meta_path = Path(settings.get("work_dir", "work")) / "results" / req_id / "meta.json"
+    started = None
+
+    def on_start(ident, request, conditions):
+        nonlocal started
+        started = time.monotonic()
+        notify.notify_start(settings, ident, getpass.getuser(), conditions, request["repeat"])
+
     try:
-        run_request(request_path, settings, req_id=req_id,
+        run_request(request_path, settings, req_id=req_id, on_start=on_start,
                     on_condition_failed=notify.risk_notifier(settings, req_id))
     except BaseException as exc:
-        notify.notify_end(settings, req_id, "failed", started, f"{type(exc).__name__}: {exc}")
+        if started is not None:
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                meta = {}
+            # 보조 측정 중 중단돼도 끝난 TPS는 공용 워커처럼 보존된 결과로 알린다.
+            state = outcome_from_meta(meta) if meta.get("finished") else "failed"
+            notify.notify_end(settings, req_id, state, started, f"{type(exc).__name__}: {exc}", meta)
         raise
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    state = "failed" if meta.get("ok", 0) == 0 else ("partial" if meta.get("failed") else "done")
-    notify.notify_end(settings, req_id, state, started, meta=meta)
+    notify.notify_end(settings, req_id, outcome_from_meta(meta), started, meta=meta)
 
 
 if __name__ == "__main__":

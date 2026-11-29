@@ -22,11 +22,13 @@ class NotifyTests(unittest.TestCase):
         self.assertTrue(content.startswith("@everyone\n"))
         self.assertEqual(json.loads(request.data)["allowed_mentions"], {"parse": ["everyone"]})
 
-    def test_mention_is_blocked_unless_everyone_requested(self):
-        with patch("notify.urllib.request.urlopen") as urlopen:
-            notify.send({"discord_webhook_url": "https://discord.test/hook"}, "@everyone 위험 신호")
-        data = json.loads(urlopen.call_args.args[0].data)
-        self.assertEqual((data["content"], data["allowed_mentions"]), ("@everyone 위험 신호", {"parse": []}))
+    def test_body_mentions_never_ring_even_with_everyone_prefix(self):
+        for everyone, prefix, parse in ((False, "", []), (True, "@everyone\n", ["everyone"])):
+            with self.subTest(everyone=everyone), patch("notify.urllib.request.urlopen") as urlopen:
+                notify.send({"discord_webhook_url": "https://discord.test/hook"}, "오류 @here @everyone", everyone=everyone)
+                data = json.loads(urlopen.call_args.args[0].data)
+                self.assertEqual(data["content"], prefix + "오류 @\u200bhere @\u200beveryone")
+                self.assertEqual(data["allowed_mentions"], {"parse": parse})
 
     def test_error_log_hides_webhook_url(self):
         url = "https://discord.test/hook/secret-token"

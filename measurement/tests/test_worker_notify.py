@@ -64,7 +64,7 @@ class DirectRunNotifyTests(unittest.TestCase):
         self.assertEqual(len(risks), notify.RISK_NOTICE_LIMIT)
         self.assertIn('결과: failed', sent[-1][1])
 
-    def test_run_request_alone_sends_nothing_so_shared_worker_is_not_doubled(self):
+    def test_run_request_sends_nothing(self):
         with contextlib.redirect_stdout(io.StringIO()), patch('worker.run_monitored', side_effect=bench), \
              patch('notify.send') as send:
             worker.run_request(self.request, self.settings, req_id='r')
@@ -76,6 +76,23 @@ class DirectRunNotifyTests(unittest.TestCase):
         with patch('notify.urllib.request.urlopen') as urlopen:
             self.assertFalse(notify.send({'discord_webhook_url': ''}, 'x'))
         urlopen.assert_not_called()
+
+    def test_invalid_request_fails_before_any_notice(self):
+        self.request.write_text(yaml.safe_dump(dict(name='n', model='missing.gguf', repeat=1,
+                                                    threads=[1], prompt_tokens=[8], gen_tokens=[4])))
+        with patch('notify.send') as send, self.assertRaises(FileNotFoundError), \
+             contextlib.redirect_stdout(io.StringIO()):
+            worker.run_direct(self.request, self.settings)
+        send.assert_not_called()
+
+    def test_interrupt_after_tps_reports_preserved_result(self):
+        sent = []
+        with contextlib.redirect_stdout(io.StringIO()), patch('worker.run_monitored', side_effect=bench), \
+             patch('worker.run_loading', side_effect=KeyboardInterrupt()), \
+             patch('notify.send', side_effect=lambda s, text, **kw: sent.append(text)), \
+             self.assertRaises(KeyboardInterrupt):
+            worker.run_direct(self.request, self.settings)
+        self.assertIn('결과: done', sent[-1]); self.assertIn('KeyboardInterrupt', sent[-1])
 
 
 if __name__ == '__main__':
