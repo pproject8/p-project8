@@ -39,10 +39,6 @@ def build_combos(req):
     return [(p,n,t,mode) for p,n,t in make_combos(req) for mode in req.get('load_mode',['auto'])]
 
 
-def condition_count(req):
-    return len(build_combos(req))
-
-
 def validate_warmup(req):
     w = req.get("warmup_s", 0)
     if isinstance(w, bool) or not isinstance(w, int) or w < 0:
@@ -264,7 +260,7 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
     write_json(out_dir / "meta.json", meta)
     print(f"요청 {req_id}: 총 {len(combos)}개 조건")
     if on_start:
-        on_start(req_id, req, len(combos))
+        on_start(req_id, req, len(combos), meta)
 
     def report_failure(context, mode, reason):
         if on_condition_failed:
@@ -364,6 +360,15 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
 
 
 
+def read_results(folder):
+    try:
+        with open(Path(folder) / "results.csv", newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+    except (OSError, csv.Error, ValueError):
+        # 알림용 요약이라 깨진 결과 파일 때문에 워커를 멈추지 않는다.
+        return []
+
+
 def outcome_from_meta(meta):
     if meta.get("ok", 0) == 0:
         return "failed"
@@ -378,10 +383,10 @@ def run_direct(request_path, settings):
     meta_path = Path(settings.get("work_dir", "work")) / "results" / req_id / "meta.json"
     started = None
 
-    def on_start(ident, request, conditions):
+    def on_start(ident, request, conditions, meta):
         nonlocal started
         started = time.monotonic()
-        notify.notify_start(settings, ident, getpass.getuser(), conditions, request["repeat"])
+        notify.notify_start(settings, ident, getpass.getuser(), request, conditions, meta)
 
     try:
         run_request(request_path, settings, req_id=req_id, on_start=on_start,
@@ -394,10 +399,12 @@ def run_direct(request_path, settings):
                 meta = {}
             # 보조 측정 중 중단돼도 끝난 TPS는 공용 워커처럼 보존된 결과로 알린다.
             state = outcome_from_meta(meta) if meta.get("finished") else "failed"
-            notify.notify_end(settings, req_id, state, started, f"{type(exc).__name__}: {exc}", meta)
+            notify.notify_end(settings, req_id, state, started, f"{type(exc).__name__}: {exc}", meta,
+                              rows=read_results(meta_path.parent))
         raise
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    notify.notify_end(settings, req_id, outcome_from_meta(meta), started, meta=meta)
+    notify.notify_end(settings, req_id, outcome_from_meta(meta), started, meta=meta,
+                      rows=read_results(meta_path.parent))
 
 
 if __name__ == "__main__":
