@@ -132,6 +132,19 @@ class TeamQueueTests(unittest.TestCase):
         self.assertIn("종료 코드 1", risks[0]); self.assertIn("시간 초과", risks[1])
         self.assertIn("결과: failed", sent[-1])
 
+    def test_failure_before_start_notice_does_not_ping_everyone(self):
+        ident = self.submit()
+        self.settings["discord_webhook_url"] = "https://discord.test/hook"
+        payloads = []
+        def fake(request, timeout):
+            payloads.append(json.loads(request.data)); return contextlib.nullcontext()
+        with patch("worker.sha256_file", side_effect=OSError("disk")), \
+                patch("notify.urllib.request.urlopen", side_effect=fake), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            team.process_one(self.base / "queue" / (ident + ".yaml"), self.settings, self.base)
+        self.assertEqual(len(payloads), 1)
+        self.assertEqual(payloads[0]["allowed_mentions"], {"parse": []})
+
     def test_partial_outcome_reaches_webhook(self):
         calls = iter([False, True])
         def bench(cmd, *args, **kwargs):

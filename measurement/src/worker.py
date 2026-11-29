@@ -39,10 +39,6 @@ def build_combos(req):
     return [(p,n,t,mode) for p,n,t in make_combos(req) for mode in req.get('load_mode',['auto'])]
 
 
-def condition_count(req):
-    return len(build_combos(req))
-
-
 def validate_warmup(req):
     w = req.get("warmup_s", 0)
     if isinstance(w, bool) or not isinstance(w, int) or w < 0:
@@ -368,7 +364,8 @@ def read_results(folder):
     try:
         with open(Path(folder) / "results.csv", newline="", encoding="utf-8") as f:
             return list(csv.DictReader(f))
-    except OSError:
+    except (OSError, csv.Error, ValueError):
+        # 알림용 요약이라 깨진 결과 파일 때문에 워커를 멈추지 않는다.
         return []
 
 

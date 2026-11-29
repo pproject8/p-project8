@@ -57,6 +57,24 @@ class EmbedTests(unittest.TestCase):
         self.assertNotIn("embeds", risk)
         self.assertEqual(risk["allowed_mentions"], {"parse": []})
 
+    def test_broken_rows_and_values_never_raise(self):
+        rows = [{"test": "pp512", "threads": "12", "avg_ts": None, "stddev_ts": ""},
+                {"test": "pp512", "threads": "12", "load_mode": "mlock", "avg_ts": "10", "stddev_ts": "1"}]
+        f = fields(payload(lambda: notify.notify_end(SETTINGS, "r", "done", note=ValueError("x"), rows=rows)))
+        self.assertEqual(f["결과 요약"], "pp512 t12: 미기록 (CV 미기록)\npp512 t12 mlock: 10.00 tok/s (CV 10.00%)")
+        self.assertEqual(f["사유"], "x")
+
+    def test_footer_marks_missing_values(self):
+        meta = {"pipeline_commit": None, "pipeline_dirty": None}
+        data = payload(lambda: notify.notify_end(SETTINGS, "r", "done", meta=meta))
+        self.assertEqual(data["embeds"][0]["footer"]["text"], "commit ? | dirty ? | governor ?")
+
+    def test_corrupt_results_file_reads_as_empty(self):
+        import tempfile, worker
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "results.csv").write_bytes(b"test,avg\n\xff\xfe\x00")
+            self.assertEqual(worker.read_results(tmp), [])
+
 
 if __name__ == "__main__":
     unittest.main()

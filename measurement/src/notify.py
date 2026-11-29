@@ -5,6 +5,7 @@ import time
 import urllib.request
 
 import yaml
+from summary import number
 
 LIMIT = 2000  # Discord message content limit
 MENTION = "@everyone\n"
@@ -15,7 +16,7 @@ FIELD_LIMIT = 1024  # Discord embed field value limit
 
 
 def send(settings, content, everyone=False, embed=None):
-    """embed가 있으면 content는 보내지 않고 기록과 테스트용 요약으로만 쓴다."""
+    """embed가 있으면 content 대신 embed를 보낸다."""
     url = settings.get("discord_webhook_url")
     if not url:
         return False
@@ -44,24 +45,35 @@ def as_text(value):
     return ", ".join(map(str, value)) if isinstance(value, list) else str(value)
 
 
+def known(value):
+    return "?" if value is None else value
+
+
 def footer(meta):
     meta = meta or {}
-    commit = (meta.get("pipeline_commit") or "?")[:7]
-    return {"text": f"commit {commit} | dirty {meta.get('pipeline_dirty', '?')} | governor {meta.get('cpu_governor', '?')}"}
+    commit = str(known(meta.get("pipeline_commit")))[:7]
+    return {"text": f"commit {commit} | dirty {known(meta.get('pipeline_dirty'))} | governor {known(meta.get('cpu_governor'))}"}
 
 
 def embed(title, state, fields, meta):
     return {"title": title[:256], "color": COLORS[state],
-            "fields": [{"name": k, "value": v[:FIELD_LIMIT] or "-", "inline": inline} for k, v, inline in fields],
+            "fields": [{"name": k, "value": str(v)[:FIELD_LIMIT] or "-", "inline": inline} for k, v, inline in fields],
             "footer": footer(meta)}
+
+
+def cv_text(row):
+    try:
+        avg, sd = float(row["avg_ts"]), float(row["stddev_ts"])
+        return f"{sd / avg * 100:.2f}%" if avg else "미기록"
+    except (KeyError, TypeError, ValueError):
+        return "미기록"
 
 
 def summarize_rows(rows):
     lines = []
     for r in rows:
-        avg, sd = float(r["avg_ts"]), float(r["stddev_ts"])
-        cv = sd / avg * 100 if avg else 0.0
-        lines.append(f"{r['test']} t{r['threads']}: {avg:.2f} tok/s (CV {cv:.2f}%)")
+        mode = f" {r['load_mode']}" if r.get("load_mode") else ""
+        lines.append(f"{r.get('test')} t{r.get('threads')}{mode}: {number(r.get('avg_ts'), ' tok/s')} (CV {cv_text(r)})")
     text, shown = "", 0
     for line in lines:
         if len(text) + len(line) + 20 > FIELD_LIMIT:
@@ -72,13 +84,23 @@ def summarize_rows(rows):
     return text.strip()
 
 
+def send_embed(settings, title, state, fields, meta, everyone):
+    """글자 요약은 같은 필드에서 만든다. 임베드를 못 만들면 글자로라도 보낸다."""
+    text = f"{title}: {fields[0][1]}\n" + "\n".join(f"{k}: {v}" for k, v, _ in fields[1:])
+    try:
+        card = embed(title, state, fields, meta)
+    except Exception as exc:
+        print(f"임베드 생성 실패: {type(exc).__name__}", file=sys.stderr, flush=True)
+        card = None
+    send(settings, text, everyone=everyone, embed=card)
+
+
 def notify_start(settings, ident, submitter, req, conditions, meta=None):
-    text = f"측정 시작: {ident}\n제출자: {submitter}\n조건: {conditions}개 × 반복 {req['repeat']}회"
-    fields = [("요청", ident, False), ("제출자", submitter, True), ("모델", str(req.get("model")), True),
+    fields = [("요청", ident, False), ("제출자", submitter, True), ("모델", req.get("model"), True),
               ("스레드", as_text(req.get("threads")), True), ("입력 길이", as_text(req.get("prompt_tokens")), True),
-              ("생성 길이", as_text(req.get("gen_tokens")), True), ("반복", str(req["repeat"]), True),
-              ("조건 수", str(conditions), True), ("warmup_s", str(req.get("warmup_s", 0)), True)]
-    send(settings, text, everyone=True, embed=embed("측정 시작", "start", fields, meta))
+              ("생성 길이", as_text(req.get("gen_tokens")), True), ("반복", req.get("repeat"), True),
+              ("조건 수", conditions, True), ("warmup_s", req.get("warmup_s", 0), True)]
+    send_embed(settings, "측정 시작", "start", fields, meta, everyone=True)
 
 
 RISK_NOTICE_LIMIT = 3  # 조건이 연달아 실패해도 디스코드 속도 제한에 종료 알림이 막히지 않게 한다
@@ -99,22 +121,17 @@ def risk_notifier(settings, ident):
 
 
 def notify_end(settings, ident, state, started=None, note=None, meta=None, everyone=True, rows=None):
-    lines = [f"측정 종료: {ident}", f"결과: {state}"]
     fields = [("요청", ident, False), ("결과", state, True)]
     if started is not None:
         minutes, seconds = divmod(int(time.monotonic() - started), 60)
-        lines.append(f"소요 시간: {minutes}분 {seconds}초")
         fields.append(("소요 시간", f"{minutes}분 {seconds}초", True))
     if meta and meta.get("failed"):
-        lines.append(f"실패 조건: {meta['failed']}개 / 성공 {meta.get('ok', 0)}개")
         fields.append(("실패 조건", f"{meta['failed']}개 / 성공 {meta.get('ok', 0)}개", True))
     if note:
-        lines.append(f"사유: {note}")
         fields.append(("사유", note, False))
     if rows:
         fields.append(("결과 요약", summarize_rows(rows), False))
-    send(settings, "\n".join(lines), everyone=everyone,
-         embed=embed("측정 종료", state if state in COLORS else "failed", fields, meta))
+    send_embed(settings, "측정 종료", state if state in COLORS else "failed", fields, meta, everyone)
 
 
 SHARED_SETTINGS = "/srv/pp8/settings.yaml"

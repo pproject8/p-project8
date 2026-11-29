@@ -132,11 +132,14 @@ def process_one(path, settings, base):
     print(f"시작: {path.stem}", flush=True)
     started = time.monotonic()
     error = None
+    announced = False  # 시작 알림 전에 실패하면 종료 알림으로 팀 전원을 부르지 않는다.
     try:
         req = load_yaml(running)
         validate(req, settings)
         submitter = req.get('submitted_by', '알 수 없음')
         def on_start(ident, request, conditions, meta):
+            nonlocal announced
+            announced = True
             notify.notify_start(settings, ident, submitter, request, conditions, meta)
         run_request(running, settings, req_id=path.stem, on_start=on_start,
                     on_condition_failed=notify.risk_notifier(settings, path.stem))
@@ -171,7 +174,7 @@ def process_one(path, settings, base):
         meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         meta = {}
-    notify.notify_end(settings, path.stem, state, started, error, meta, rows=read_results(folder))
+    notify.notify_end(settings, path.stem, state, started, error, meta, everyone=announced, rows=read_results(folder))
 
 
 def worker(settings, base, once=False):
