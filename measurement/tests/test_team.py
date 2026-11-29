@@ -102,7 +102,11 @@ class TeamQueueTests(unittest.TestCase):
         ident = self.submit()
         sent = []
         def fake(request, timeout):
-            sent.append(json.loads(request.data)["content"].removeprefix("@everyone\n"))
+            data = json.loads(request.data)
+            text = data["content"].removeprefix("@everyone\n")
+            for e in data.get("embeds", []):
+                text += "\n".join([e["title"]] + [f"{f['name']}: {f['value']}" for f in e["fields"]])
+            sent.append(text)
             return contextlib.nullcontext()
         with patch("worker.run_monitored", side_effect=bench), \
                 patch("notify.urllib.request.urlopen", side_effect=urlopen or fake), \
@@ -113,7 +117,7 @@ class TeamQueueTests(unittest.TestCase):
     def test_webhook_gets_start_and_end_with_outcome_and_elapsed(self):
         ident, sent = self.run_with_webhook(self.success)
         self.assertEqual(len(sent), 2)
-        self.assertIn(ident, sent[0]); self.assertIn("제출자:", sent[0]); self.assertIn("조건: 2개", sent[0])
+        self.assertIn(ident, sent[0]); self.assertIn("제출자:", sent[0]); self.assertIn("조건 수: 2", sent[0])
         self.assertIn("결과: done", sent[1]); self.assertIn("소요 시간:", sent[1])
 
     def test_webhook_gets_risk_signal_for_failed_and_timed_out_conditions(self):

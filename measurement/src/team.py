@@ -13,7 +13,7 @@ import uuid
 import yaml
 import notify
 from ttft import validate_options
-from worker import condition_count, load_yaml, outcome_from_meta, run_request
+from worker import load_yaml, outcome_from_meta, read_results, run_request
 from model_loading import validate_loading, check_cold_cache_ready
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,8 +135,11 @@ def process_one(path, settings, base):
     try:
         req = load_yaml(running)
         validate(req, settings)
-        notify.notify_start(settings, path.stem, req.get('submitted_by', '알 수 없음'), condition_count(req), req['repeat'])
-        run_request(running, settings, req_id=path.stem, on_condition_failed=notify.risk_notifier(settings, path.stem))
+        submitter = req.get('submitted_by', '알 수 없음')
+        def on_start(ident, request, conditions, meta):
+            notify.notify_start(settings, ident, submitter, request, conditions, meta)
+        run_request(running, settings, req_id=path.stem, on_start=on_start,
+                    on_condition_failed=notify.risk_notifier(settings, path.stem))
         meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
         target = "failed" if meta.get("ok", 0) == 0 else "done"
     except (KeyboardInterrupt,SystemExit):
@@ -150,7 +153,8 @@ def process_one(path, settings, base):
         if meta.get('finished') and meta.get('ok',0)>0:
             running.rename(base/'done'/running.name)
             print(f"종료: {path.stem} (TPS 보존, 보조 측정 중단)",flush=True)
-            notify.notify_end(settings, path.stem, outcome(base, path.stem, "done"), started, "보조 측정 중 워커 중단", meta)
+            notify.notify_end(settings, path.stem, outcome(base, path.stem, "done"), started, "보조 측정 중 워커 중단", meta,
+                              rows=read_results(folder))
         else:
             # 종료 알림은 다음 워커 시작의 복구 단계가 한 번만 보낸다.
             notify.send(settings, f"측정 중단: {path.stem}\n워커가 멈췄습니다. 다음 워커 시작 때 failed로 정리됩니다")
@@ -167,7 +171,7 @@ def process_one(path, settings, base):
         meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         meta = {}
-    notify.notify_end(settings, path.stem, state, started, error, meta)
+    notify.notify_end(settings, path.stem, state, started, error, meta, rows=read_results(folder))
 
 
 def worker(settings, base, once=False):
