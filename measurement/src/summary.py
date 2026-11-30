@@ -64,6 +64,9 @@ def show(folder):
         threads = row.get("threads", condition.get("threads", "미기록"))
         repeat = row.get("repeat", condition.get("repeat", "미기록"))
         print(f"\n[{test}] 스레드 {threads} | 내부 반복 {repeat}")
+        cpus = row.get('cpus', condition.get('cpus'))
+        if cpus is not None:
+            print('  고정 CPU 집합       : ' + cpus)
         if row.get('load_mode'):
             print('  모델 읽기 방식      : '+row['load_mode'])
         if row:

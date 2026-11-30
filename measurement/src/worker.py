@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 import notify
 from cpu_monitor import MONITOR_FIELDS, run_monitored
+from cpu_affinity import validate_cpus
 from ttft import run_ttft, validate_options, METHOD as TTFT_METHOD
 from model_loading import validate_loading, check_cold_cache_ready, run_loading, METHOD as LOADING_METHOD
 
@@ -36,7 +37,9 @@ def as_list(x):
 
 
 def build_combos(req):
-    return [(p,n,t,mode) for p,n,t in make_combos(req) for mode in req.get('load_mode',['auto'])]
+    return [(p, n, t, mode, cpus) for p, n, t in make_combos(req)
+            for mode in req.get('load_mode', ['auto'])
+            for cpus in req.get('cpus', [None])]
 
 
 def validate_warmup(req):
@@ -161,7 +164,10 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
     validate_loading(req)
     validate_options(req,settings)
     validate_warmup(req)
-    fields=FIELDS+(['load_mode'] if 'load_mode' in req else [])
+    validate_cpus(req)
+    cpu_fields = ['cpus'] if 'cpus' in req else []
+    fields=FIELDS+(['load_mode'] if 'load_mode' in req else [])+cpu_fields
+    loading_fields = LOADING_FIELDS + cpu_fields
 
     bench = Path(settings["bench_path"])
     model = Path(settings["models_dir"]) / req["model"]
@@ -181,16 +187,16 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
         csv.DictWriter(f, fieldnames=fields).writeheader()
     monitor_csv = out_dir / "monitor.csv"
     with monitor_csv.open("w", newline="", encoding="utf-8") as f:
-        csv.DictWriter(f, fieldnames=MONITOR_FIELDS).writeheader()
+        csv.DictWriter(f, fieldnames=MONITOR_FIELDS + cpu_fields).writeheader()
 
     loading_csv = out_dir / "loading.csv"
     with loading_csv.open("w", newline="", encoding="utf-8") as f:
-        csv.DictWriter(f, fieldnames=LOADING_FIELDS).writeheader()
+        csv.DictWriter(f, fieldnames=loading_fields).writeheader()
 
     def save_loading(context, summary):
         loading = summary.get("loading", {"status": "unavailable"})
         with loading_csv.open("a", newline="", encoding="utf-8") as f:
-            csv.DictWriter(f, fieldnames=LOADING_FIELDS).writerow({**context, **loading})
+            csv.DictWriter(f, fieldnames=loading_fields).writerow({**context, **loading})
         return loading
 
     meta = {
@@ -272,15 +278,20 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
             print(f"워밍업 {req['warmup_s']}초 (결과 버림)", flush=True)
             meta["warmup"] = run_warmup(bench, model, req, req["warmup_s"], log)
             write_json(out_dir / "meta.json", meta)
-        for i, (p, n, t, mode) in enumerate(combos, 1):
+        for i, (p, n, t, mode, cpus) in enumerate(combos, 1):
+            cpu_label = f" cpus={cpus}" if cpus is not None else ""
             cmd = [str(bench), "-m", str(model), "-p", str(p), "-n", str(n),
                    "-t", str(t), "-r", str(req["repeat"]), "-o", "csv", "--progress"]
             if 'load_mode' in req:
                 cmd.extend(['-lm',mode])
+            if cpus is not None:
+                cmd = ['taskset', '-c', cpus] + cmd
             log.write(f"[{i}/{len(combos)}] {' '.join(cmd)}\n")
             context = {"request_id": req_id, "order": i,
                        "test": f"pp{p}" if n == 0 else f"tg{n}",
                        "threads": t, "repeat": req["repeat"]}
+            if cpus is not None:
+                context['cpus'] = cpus
             try:
                 result = run_monitored(cmd, monitor_csv, context,
                                        timeout=settings.get("condition_timeout_seconds", 3600))
@@ -293,6 +304,7 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
                     log.write(exc.stderr)
                 meta["failed"] += 1
                 log.write("  실패: 조건 실행 시간 초과\n")
+                print(f"[{i}/{len(combos)}] 시간 초과: p={p} n={n} t={t}{cpu_label}")
                 log.flush()
                 write_json(out_dir / "meta.json", meta)
                 report_failure(context, mode, "시간 초과")
@@ -311,19 +323,24 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
                 meta["failed"] += 1
                 log.write(f"  실패 (종료 코드 {result.returncode})\n{result.stderr}\n")
                 log.flush()
-                print(f"[{i}/{len(combos)}] 실패: p={p} n={n} t={t}")
+                print(f"[{i}/{len(combos)}] 실패: p={p} n={n} t={t}{cpu_label}")
                 write_json(out_dir / "meta.json", meta)
                 report_failure(context, mode, f"종료 코드 {result.returncode}")
                 continue
 
             rows = parse_rows(result.stdout, req_id, req["repeat"], i)
-            append_rows(results_csv, [{**row,**({'load_mode':mode} if 'load_mode' in req else {})} for row in rows],fields)
+            for row in rows:
+                if 'load_mode' in req:
+                    row['load_mode'] = mode
+                if cpus is not None:
+                    row['cpus'] = cpus
+            append_rows(results_csv, rows, fields)
             meta["ok"] += 1
             write_json(out_dir / "meta.json", meta)
             log.write("  성공\n")
             log.flush()
             for row in rows:
-                print(f"[{i}/{len(combos)}] {row['test']} 스레드 {row['threads']} "
+                print(f"[{i}/{len(combos)}] {row['test']} 스레드 {row['threads']}{cpu_label} "
                       f"{float(row['avg_ts']):.1f} ± {float(row['stddev_ts']):.1f}")
 
     # Run TPS -> TTFT -> load-only timing sequentially. A TTFT interrupt must

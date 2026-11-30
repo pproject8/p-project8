@@ -95,6 +95,34 @@ measurement/
 
 Windows 등 비Linux 환경에서는 기존 벤치마크 실행을 유지하지만 CPU 기록은 지원하지 않습니다. 이때 monitor.csv는 헤더만 생성되고 메타데이터에 unsupported로 표시됩니다. 과거 결과 폴더에 CPU 기록을 소급 생성하지 않습니다.
 
+### CPU 코어 고정 요청
+
+Linux 요청에 `cpus: ["0-7", "8-15"]`를 추가합니다.
+워커는 각 CPU 집합에서 Prefill과 Decode 조건을 실행합니다.
+`threads`와 `load_mode` 조합에 CPU 집합 수를 곱합니다.
+`"0,2-3"`처럼 쉼표와 범위도 사용할 수 있습니다.
+CPU 번호는 실행 장비의 논리 CPU 번호로 지정합니다.
+
+워커는 측정 명령 앞에 `taskset -c <집합>`을 붙입니다.
+결과 CSV와 조건별 메타데이터에 `cpus`를 기록합니다.
+대상 CSV는 `results.csv`, `monitor.csv`, `loading.csv`입니다.
+`./summary`도 CPU 집합을 표시합니다.
+실행 중 `taskset -pc <PID>`로 허용 CPU를 확인할 수 있습니다.
+제출 검사는 형식과 공용 노트북의 CPU 번호 0~15를 확인합니다.
+제출자 셸의 CPU 제한이나 `taskset` 설치 여부는 검사하지 않습니다.
+워커는 실행 전에 자신의 허용 CPU 범위와 `taskset`을 확인합니다.
+요청이 큐에 들어가도 워커의 실제 범위에 맞지 않으면 실행을 거부합니다.
+시작, 종료, 위험 알림과 콘솔 진행 줄도 CPU 집합을 표시합니다.
+
+`cpus`를 생략하면 워커는 기존 명령과 CSV 열을 유지합니다.
+코어 고정은 측정용 llama-bench 프로세스 전체에 적용합니다.
+이 범위에는 로딩, 내부 워밍업, Prefill과 Decode가 들어갑니다.
+`warmup_s` 사전 워밍업은 기존처럼 코어 고정 없이 먼저 실행합니다.
+별도 TTFT와 로딩 전용 도구도 기존 실행 조건을 유지합니다.
+코어 고정 처리량만 검증할 때는 두 보조 측정을 끕니다.
+요청에 `ttft: false`, `measure_loading: false`를 지정합니다.
+workspace 요청 검증기 지원은 workspace #21에서 다룹니다.
+
 ### CPU 클럭 기록과 해석
 
 CPU 사용률과 같은 관측 행에서 `/sys/devices/system/cpu/cpuN/cpufreq/scaling_cur_freq`를 읽고 kHz를 MHz로 변환합니다. 대상은 그 시점의 llama-bench 메인 스레드 affinity에 포함된 논리 CPU입니다. 코어 고정을 하지 않은 현재 장비에서는 보통 16개 전체가 대상이며, P/E코어와 쉬는 CPU도 섞입니다. 별도 스레드가 서로 다른 affinity를 가지면 그 스레드의 허용 CPU 집합까지 추적하지는 않습니다.

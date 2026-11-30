@@ -73,7 +73,8 @@ def summarize_rows(rows):
     lines = []
     for r in rows:
         mode = f" {r['load_mode']}" if r.get("load_mode") else ""
-        lines.append(f"{r.get('test')} t{r.get('threads')}{mode}: {number(r.get('avg_ts'), ' tok/s')} (CV {cv_text(r)})")
+        cpus = f" cpus={r['cpus']}" if r.get("cpus") else ""
+        lines.append(f"{r.get('test')} t{r.get('threads')}{mode}{cpus}: {number(r.get('avg_ts'), ' tok/s')} (CV {cv_text(r)})")
     text, shown = "", 0
     for line in lines:
         if len(text) + len(line) + 20 > FIELD_LIMIT:
@@ -100,6 +101,8 @@ def notify_start(settings, ident, submitter, req, conditions, meta=None):
               ("스레드", as_text(req.get("threads")), True), ("입력 길이", as_text(req.get("prompt_tokens")), True),
               ("생성 길이", as_text(req.get("gen_tokens")), True), ("반복", req.get("repeat"), True),
               ("조건 수", conditions, True), ("warmup_s", req.get("warmup_s", 0), True)]
+    if req.get("cpus"):
+        fields.append(("CPU 집합", as_text(req['cpus']), False))
     send_embed(settings, "측정 시작", "start", fields, meta, everyone=True)
 
 
@@ -114,8 +117,9 @@ def risk_notifier(settings, ident):
         if sent > RISK_NOTICE_LIMIT:
             return
         mode = f" {c['load_mode']}" if c.get("load_mode") else ""
+        cpus = f" cpus={c['cpus']}" if c.get("cpus") else ""
         tail = "\n이후 실패는 종료 알림에 개수로 알립니다" if sent == RISK_NOTICE_LIMIT else ""
-        send(settings, f"위험 신호: {ident}\n조건 {c['order']}/{c['total']} {c['test']} 스레드 {c['threads']}{mode}"
+        send(settings, f"위험 신호: {ident}\n조건 {c['order']}/{c['total']} {c['test']} 스레드 {c['threads']}{mode}{cpus}"
              f" 실패 ({c['reason']}){tail}")
     return notice
 

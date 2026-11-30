@@ -23,6 +23,32 @@ def fields(data):
 
 
 class EmbedTests(unittest.TestCase):
+    def test_start_identifies_cpu_sets_and_omission_keeps_existing_fields(self):
+        ordinary = fields(payload(lambda: notify.notify_start(SETTINGS, 'r', 'u', REQ, 4, META)))
+        self.assertNotIn('CPU 집합', ordinary)
+        req = {**REQ, 'cpus': ['0-7', '8-15']}
+        pinned = fields(payload(lambda: notify.notify_start(SETTINGS, 'r', 'u', req, 8, META)))
+        self.assertEqual(pinned['CPU 집합'], '0-7, 8-15')
+        self.assertEqual(pinned['조건 수'], '8')
+
+    def test_end_distinguishes_same_test_and_threads_by_cpu_set(self):
+        rows = [dict(test='pp64', threads='2', cpus=cpus, avg_ts='10', stddev_ts='1')
+                for cpus in ['0-7', '8-15']]
+        result = fields(payload(lambda: notify.notify_end(SETTINGS, 'r', 'done', rows=rows)))
+        self.assertEqual(result['결과 요약'],
+                         'pp64 t2 cpus=0-7: 10.00 tok/s (CV 10.00%)\n'
+                         'pp64 t2 cpus=8-15: 10.00 tok/s (CV 10.00%)')
+        with patch('notify.embed', side_effect=ValueError('test')):
+            fallback = payload(lambda: notify.notify_end(SETTINGS, 'r', 'done', rows=rows))
+        self.assertIn('cpus=0-7', fallback['content'])
+        self.assertIn('cpus=8-15', fallback['content'])
+
+    def test_risk_identifies_cpu_set_without_everyone_mention(self):
+        data = payload(lambda: notify.risk_notifier(SETTINGS, 'r')(
+            dict(order=1, total=4, test='pp64', threads=2, cpus='8-15', reason='timeout')))
+        self.assertIn('pp64 스레드 2 cpus=8-15 실패', data['content'])
+        self.assertEqual(data['allowed_mentions'], {'parse': []})
+
     def test_color_follows_state(self):
         start = payload(lambda: notify.notify_start(SETTINGS, "r", "u", REQ, 4, META))
         self.assertEqual(start["embeds"][0]["color"], notify.COLORS["start"])
