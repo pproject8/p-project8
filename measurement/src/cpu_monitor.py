@@ -1,4 +1,4 @@
-"""Linux process CPU, frequency and memory sampling without extra packages."""
+"""Linux process resources and CPU package temperature without extra packages."""
 import csv
 import datetime
 import json
@@ -20,9 +20,60 @@ MONITOR_FIELDS = [
     "cpu_freq_source", "cpu_freq_status",
     "memory_rss_bytes", "memory_hwm_bytes", "memory_vms_bytes",
     "memory_swap_bytes", "memory_source", "memory_status",
-] + COUNTER_FIELDS
+] + COUNTER_FIELDS + ["cpu_temp_c", "cpu_temp_status"]
 
 FREQUENCY_SOURCE = "scaling_cur_freq"
+
+
+def read_cpu_temperature(root=Path("/sys/class/hwmon")):
+    """Read coretemp package sensors in degrees Celsius, using the hottest package.
+
+    hwmon numbers are not stable. Labels distinguish package sensors from cores
+    and unrelated devices. A failed read stays empty rather than becoming zero.
+    """
+    if not sys.platform.startswith("linux"):
+        return {"cpu_temp_c": None, "cpu_temp_status": "unsupported"}
+    temperatures = []
+    errors = []
+    try:
+        devices = sorted(Path(root).iterdir())
+    except FileNotFoundError:
+        return {"cpu_temp_c": None, "cpu_temp_status": "sensor_not_found"}
+    except OSError:
+        return {"cpu_temp_c": None, "cpu_temp_status": "read_error"}
+    for device in devices:
+        if not device.name.startswith("hwmon"):
+            continue
+        try:
+            if (device / "name").read_text().strip() != "coretemp":
+                continue
+        except (OSError, UnicodeError):
+            # The device is not identified as coretemp, so do not attribute its
+            # failure to the CPU package sensors.
+            continue
+        try:
+            labels = sorted(device.glob("temp*_label"))
+        except OSError:
+            errors.append("read_error")
+            continue
+        for label in labels:
+            try:
+                if not label.read_text().strip().startswith("Package id "):
+                    continue
+                value = int(label.with_name(label.name.replace("_label", "_input")).read_text().strip())
+                if 0 < value < 150000:
+                    temperatures.append(value / 1000)
+                else:
+                    errors.append("invalid_value")
+            except (OSError, UnicodeError):
+                errors.append("read_error")
+            except ValueError:
+                errors.append("invalid_value")
+    if temperatures:
+        return {"cpu_temp_c": max(temperatures),
+                "cpu_temp_status": "partial" if errors else "ok"}
+    status = "read_error" if "read_error" in errors else "invalid_value" if errors else "sensor_not_found"
+    return {"cpu_temp_c": None, "cpu_temp_status": status}
 
 
 def empty_frequencies(status):
@@ -130,6 +181,8 @@ def run_monitored(cmd, monitor_path, context, timeout, interval=1.0):
     frequency_status_counts = {}
     memory_values = {key: [] for key in MEMORY_KEYS.values()}
     memory_status_counts = {}
+    temperature_values = []
+    temperature_status_counts = {}
     counters = CounterMonitor()
 
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -169,8 +222,15 @@ def run_monitored(cmd, monitor_path, context, timeout, interval=1.0):
                     for key, values in memory_values.items():
                         if memory[key] is not None:
                             values.append(memory[key])
+                    temperature = ({"cpu_temp_c": None, "cpu_temp_status": "process_exited"}
+                                   if process_exited else read_cpu_temperature())
+                    temperature_status = temperature["cpu_temp_status"]
+                    temperature_status_counts[temperature_status] = temperature_status_counts.get(temperature_status, 0) + 1
+                    if temperature_status in ("ok", "partial") and temperature["cpu_temp_c"] is not None:
+                        temperature_values.append(temperature["cpu_temp_c"])
                     writer.writerow({
-                        **context, **freq, **memory, **counter_row, "pid": proc.pid,
+                        **context, **freq, **memory, **counter_row,
+                        **temperature, "pid": proc.pid,
                         "timestamp": datetime.datetime.now().astimezone().isoformat(timespec="milliseconds"),
                         "elapsed_s": f"{elapsed:.6f}", "interval_s": f"{window:.6f}",
                         "cpu_percent": f"{percent:.3f}",
@@ -238,6 +298,13 @@ def run_monitored(cmd, monitor_path, context, timeout, interval=1.0):
         "avg_cpu_percent": round(last_ticks / ticks_per_second / last_elapsed * 100, 3) if samples else None,
         "max_cpu_percent": round(max_percent, 3) if samples else None,
         "io_and_faults": counters.summary(),
+        "temperature": {
+            "samples": len(temperature_values),
+            "status_counts": temperature_status_counts,
+            "first_c": temperature_values[0] if temperature_values else None,
+            "mean_c": sum(temperature_values) / len(temperature_values) if temperature_values else None,
+            "max_c": max(temperature_values, default=None),
+        },
         "memory": {
             "source": MEMORY_SOURCE, "unit": "bytes",
             "rss_samples": len(memory_values["memory_rss_bytes"]),
