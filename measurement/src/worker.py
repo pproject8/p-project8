@@ -279,6 +279,7 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
             meta["warmup"] = run_warmup(bench, model, req, req["warmup_s"], log)
             write_json(out_dir / "meta.json", meta)
         for i, (p, n, t, mode, cpus) in enumerate(combos, 1):
+            cpu_label = f" cpus={cpus}" if cpus is not None else ""
             cmd = [str(bench), "-m", str(model), "-p", str(p), "-n", str(n),
                    "-t", str(t), "-r", str(req["repeat"]), "-o", "csv", "--progress"]
             if 'load_mode' in req:
@@ -303,6 +304,7 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
                     log.write(exc.stderr)
                 meta["failed"] += 1
                 log.write("  실패: 조건 실행 시간 초과\n")
+                print(f"[{i}/{len(combos)}] 시간 초과: p={p} n={n} t={t}{cpu_label}")
                 log.flush()
                 write_json(out_dir / "meta.json", meta)
                 report_failure(context, mode, "시간 초과")
@@ -321,7 +323,7 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
                 meta["failed"] += 1
                 log.write(f"  실패 (종료 코드 {result.returncode})\n{result.stderr}\n")
                 log.flush()
-                print(f"[{i}/{len(combos)}] 실패: p={p} n={n} t={t}")
+                print(f"[{i}/{len(combos)}] 실패: p={p} n={n} t={t}{cpu_label}")
                 write_json(out_dir / "meta.json", meta)
                 report_failure(context, mode, f"종료 코드 {result.returncode}")
                 continue
@@ -338,7 +340,7 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
             log.write("  성공\n")
             log.flush()
             for row in rows:
-                print(f"[{i}/{len(combos)}] {row['test']} 스레드 {row['threads']} "
+                print(f"[{i}/{len(combos)}] {row['test']} 스레드 {row['threads']}{cpu_label} "
                       f"{float(row['avg_ts']):.1f} ± {float(row['stddev_ts']):.1f}")
 
     # Run TPS -> TTFT -> load-only timing sequentially. A TTFT interrupt must

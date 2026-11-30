@@ -36,7 +36,7 @@ def validate(req, settings):
         raise ValueError("요청은 YAML 객체여야 합니다")
     validate_loading(req)
     validate_options(req,settings)
-    validate_cpus(req)
+    validate_cpus(req, for_submission=True)
     model = req.get("model")
     if not isinstance(model, str) or not model or model in (".", "..") or "/" in model or "\\" in model:
         raise ValueError("model은 models_dir 안의 파일 이름만 지정하세요")

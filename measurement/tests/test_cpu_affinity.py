@@ -23,6 +23,17 @@ import worker
 
 
 class CPUListTests(unittest.TestCase):
+    def test_submission_uses_target_cpu_numbers_without_local_linux_tools(self):
+        with patch('cpu_affinity.sys.platform', 'win32'), \
+                patch('cpu_affinity.os.sched_getaffinity', create=True) as affinity, \
+                patch('cpu_affinity.shutil.which') as which:
+            cpu_affinity.validate_cpus({'cpus': ['0-7', '8-15', '0,2-3']}, for_submission=True)
+            for values in [['16'], ['0--7'], ['0-16'], [], '0-7']:
+                with self.subTest(values=values), self.assertRaises(ValueError):
+                    cpu_affinity.validate_cpus({'cpus': values}, for_submission=True)
+        affinity.assert_not_called()
+        which.assert_not_called()
+
     def test_ranges_and_lists(self):
         self.assertEqual(cpu_affinity.parse_cpu_list("0,2-4,4", set(range(16))), {0, 2, 3, 4})
         self.assertEqual(cpu_affinity.parse_cpu_list("8-15", set(range(16))), set(range(8, 16)))
@@ -84,9 +95,11 @@ class AffinityWorkerTests(unittest.TestCase):
 
     def run_request(self, ident='test', runner=None):
         self.path.write_text(yaml.safe_dump(self.req), encoding='utf-8')
-        with contextlib.redirect_stdout(io.StringIO()), \
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), \
                 patch('worker.run_monitored', side_effect=runner or self.bench) as bench:
             worker.run_request(self.path, self.settings, ident)
+        self.last_output = out.getvalue()
         return self.root/'work'/'results'/ident, bench
 
     def test_cpu_sets_multiply_conditions_and_preserve_load_mode_axis(self):
@@ -111,6 +124,7 @@ class AffinityWorkerTests(unittest.TestCase):
 
     def test_without_cpus_preserves_command_and_csv_headers(self):
         folder, bench = self.run_request()
+        self.assertNotIn('cpus=', self.last_output)
         self.assertTrue(all(c.args[0][0] == self.settings['bench_path'] for c in bench.call_args_list))
         for name, fields in [('results.csv', worker.FIELDS), ('loading.csv', worker.LOADING_FIELDS),
                              ('monitor.csv', cpu_monitor.MONITOR_FIELDS)]:
@@ -150,6 +164,47 @@ class AffinityWorkerTests(unittest.TestCase):
         meta = json.loads((folder/'meta.json').read_text())
         self.assertEqual((meta['ok'], meta['failed']), (2, 2))
         self.assertEqual([x['cpus'] for x in meta['cpu_monitor']['conditions']], ['0-7', '8-15', '0-7', '8-15'])
+        self.assertIn('시간 초과: p=8 n=0 t=2 cpus=0-7', self.last_output)
+        self.assertIn('실패: p=8 n=0 t=2 cpus=8-15', self.last_output)
+        self.assertIn('tg4 스레드 2 cpus=0-7 10.0', self.last_output)
+        self.assertIn('tg4 스레드 2 cpus=8-15 10.0', self.last_output)
+
+    def test_narrow_submitter_can_queue_for_wider_worker(self):
+        self.req['cpus'] = ['8-15']
+        self.path.write_text(yaml.safe_dump(self.req), encoding='utf-8')
+        base = team.prepare(self.settings)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch('cpu_affinity.os.sched_getaffinity', return_value={0}) as affinity, \
+                patch('cpu_affinity.shutil.which', return_value=None) as which:
+            ident = team.submit(argparse.Namespace(request=str(self.path)), self.settings, base)
+        affinity.assert_not_called()
+        which.assert_not_called()
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch('worker.run_monitored', side_effect=self.bench) as bench, \
+                patch('notify.send'):
+            team.process_one(base/'queue'/f'{ident}.yaml', self.settings, base)
+        self.assertTrue((base/'done'/f'{ident}.yaml').exists())
+        self.assertEqual(bench.call_count, 2)
+        self.assertTrue(all(c.args[0][:3] == ['taskset', '-c', '8-15'] for c in bench.call_args_list))
+
+    def test_worker_rejects_queued_cpu_set_outside_its_own_affinity(self):
+        self.req.update(cpus=['8-15'], warmup_s=40)
+        self.path.write_text(yaml.safe_dump(self.req), encoding='utf-8')
+        base = team.prepare(self.settings)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ident = team.submit(argparse.Namespace(request=str(self.path)), self.settings, base)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                patch('cpu_affinity.os.sched_getaffinity', return_value={0}), \
+                patch('worker.run_monitored') as bench, patch('worker.run_warmup') as warmup, \
+                patch('notify.notify_start') as start, patch('notify.notify_end') as end:
+            team.process_one(base/'queue'/f'{ident}.yaml', self.settings, base)
+        self.assertTrue((base/'failed'/f'{ident}.yaml').exists())
+        self.assertIn('CPU', (base/'results'/ident/'error.txt').read_text(encoding='utf-8'))
+        self.assertFalse((base/'results'/ident/'results.csv').exists())
+        bench.assert_not_called()
+        warmup.assert_not_called()
+        start.assert_not_called()
+        self.assertFalse(end.call_args.kwargs['everyone'])
 
     def test_shuffle_keeps_cpu_sets_and_is_repeatable(self):
         self.req.update(cpus=['0-7', '8-15'], threads=[2, 4], shuffle=True, seed=5)
