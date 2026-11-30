@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'src'))
 import summary
 
@@ -33,6 +34,60 @@ class SummaryTests(unittest.TestCase):
         self.result();rc,out,err=self.run_summary()
         self.assertEqual(rc,0);self.assertIn('미기록',out);self.assertIn('80.00 ± 1.00',out)
         self.assertNotIn('0 bytes',out)
+    def test_temperature_uses_condition_metadata(self):
+        result = self.result(meta={
+            'finished': 'yes', 'ok': 1, 'failed': 0,
+            'cpu_monitor': {'conditions': [
+                {'order': 2, 'temperature': {'first_c': 90, 'mean_c': 90, 'max_c': 90}},
+                {'order': 1, 'temperature': {'samples': 2, 'first_c': 40, 'mean_c': 50, 'max_c': 60}},
+            ]},
+        })
+        (result / "monitor.csv").write_text(
+            "order,cpu_temp_c,cpu_temp_status\n"
+            "1,99,read_error\n1,,ok\n1,nan,ok\n1,no,ok\n"
+            "1,40,partial\n2,100,ok\n1,60,ok\n"
+        )
+        rc, out, _ = self.run_summary()
+        self.assertEqual(rc, 0)
+        self.assertIn("40.00 °C / 50.00 °C / 60.00 °C", out)
+
+    def test_temperature_is_missing_for_legacy_and_failed_samples(self):
+        result = self.result()
+        for contents in ("order,pid\n1,99\n",
+                         "order,cpu_temp_c,cpu_temp_status\n1,90,sensor_not_found\n"):
+            with self.subTest(contents=contents):
+                (result / "monitor.csv").write_text(contents)
+                rc, out, _ = self.run_summary()
+                self.assertEqual(rc, 0)
+                self.assertIn("CPU 온도 시작 / 평균 / 최고: 미기록 / 미기록 / 미기록\n", out)
+
+    def test_monitor_errors_do_not_hide_tps_or_other_sections(self):
+        self.result()
+        original = Path.open
+        for error in (PermissionError(), UnicodeDecodeError('utf8', b'\xff', 0, 1, 'bad'),
+                      csv.Error('bad CSV'), ValueError('bad stream')):
+            def open_file(path, *args, **kwargs):
+                if path.name == 'monitor.csv':
+                    raise error
+                return original(path, *args, **kwargs)
+
+            with self.subTest(error=type(error).__name__), patch.object(Path, 'open', open_file):
+                rc, out, err = self.run_summary()
+                self.assertEqual(rc, 0, err)
+                self.assertIn('80.00 ± 1.00', out)
+                self.assertIn('RSS 평균', out)
+                self.assertIn('TTFT', out)
+                self.assertIn('미기록 / 미기록 / 미기록', out)
+
+    def test_empty_temperature_metadata_has_no_fake_values(self):
+        self.result(meta={'finished': 'yes', 'cpu_monitor': {'conditions': [
+            {'order': 1, 'temperature': {'samples': 0, 'status_counts': {'read_error': 2},
+                                        'first_c': None, 'mean_c': None, 'max_c': None}},
+        ]}})
+        rc, out, err = self.run_summary()
+        self.assertEqual(rc, 0, err)
+        self.assertIn('미기록 / 미기록 / 미기록', out)
+
     def test_zero_and_unconfirmed_io_remain_distinct(self):
         c={'order':1,'test':'pp512','io_and_faults':{'io_read_bytes':{'last_observed_total':0,'final_observed':False,'last_observed_elapsed_s':3},'major_faults':{'last_observed_total':0,'final_observed':True}}}
         self.result(meta={'finished':'yes','ok':1,'failed':0,'cpu_monitor':{'conditions':[c]}})

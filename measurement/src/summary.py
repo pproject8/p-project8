@@ -76,6 +76,11 @@ def show(folder):
         print("  준비 시간           : " + number(loading.get("startup_to_warmup_s"), "초", 3))
         print("  CPU 평균 / 관측 최대: " + number(condition.get("avg_cpu_percent"), "%") + " / " + number(condition.get("max_cpu_percent"), "%"))
         print("  평균 보고 클럭      : " + number(condition.get("frequency", {}).get("mean_sample_avg_mhz"), " MHz"))
+        temperature = condition.get("temperature") or {}
+        values = [temperature.get(field) for field in ("first_c", "mean_c", "max_c")]
+        print("  CPU 온도 시작 / 평균 / 최고: " + " / ".join(
+            number(value, " °C") for value in values
+        ))
         memory = condition.get("memory", {})
         print("  RSS 평균 / 관측 최대: " + gib(memory.get("mean_sample_rss_bytes")) + " / " + gib(memory.get("max_observed_rss_bytes")))
         print("  스왑 관측 최대      : " + gib(memory.get("max_observed_swap_bytes")))
