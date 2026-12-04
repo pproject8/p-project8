@@ -305,12 +305,47 @@ def variant_label(variant):
     return f"{variant['name']} ({variant['label']})" if variant.get("label") else variant["name"]
 
 
+BATTERY_STATUS = {"Charging": "충전 중", "Discharging": "방전 중", "Full": "완충", "Not charging": "충전 안 함"}
+
+
 def power_text(power):
     if not power:
         return "미기록"
     adapter = {True: "어댑터 연결", False: "어댑터 없음"}.get(power.get("adapter_online"), "어댑터 ?")
     battery = power.get("battery_percent")
-    return f"{adapter}, 배터리 {battery if battery is not None else '?'}% {power.get('battery_status') or ''}".strip()
+    status = power.get("battery_status")
+    status = BATTERY_STATUS.get(status, status or "")
+    return f"{adapter}, 배터리 {battery if battery is not None else '?'}% {status}".strip()
+
+
+def ghz(khz):
+    return f"{khz / 1_000_000:g}"
+
+
+def settings_text(settings):
+    parts = []
+    if "no_turbo" in settings:
+        parts.append("터보 끔 (no_turbo=1)" if settings["no_turbo"] else "터보 켬 (no_turbo=0)")
+    for spec, (lo, hi) in (settings.get("cpu_freq") or {}).items():
+        parts.append(f"코어 클럭 {spec}: {ghz(lo)}~{ghz(hi)} GHz")
+    for key, name in (("pl1_w", "PL1"), ("pl2_w", "PL2")):
+        if key in settings:
+            parts.append(f"{name} {settings[key]:g} W")
+    if "uncore_khz" in settings:
+        lo, hi = settings["uncore_khz"]
+        parts.append(f"언코어 클럭 {ghz(lo)}~{ghz(hi)} GHz")
+    return ", ".join(parts) or "설정 변경 없음 (시작 값)"
+
+
+def repeats_text(plan):
+    values = set()
+    for v in plan["variants"]:
+        for r in v["requests"]:
+            try:
+                values.add((yaml.safe_load(Path(r).read_text(encoding="utf-8")) or {}).get("repeat"))
+            except (OSError, yaml.YAMLError):
+                values.add(None)
+    return ", ".join(f"{x}회" if x is not None else "?" for x in sorted(values, key=lambda x: (x is None, x)))
 
 
 def minutes(seconds):
@@ -376,6 +411,7 @@ class Runner:
         except Exception as exc:
             raise RuntimeError(f"설정을 쓸 수 없습니다 (sudo -n 권한이나 잠금 확인): {type(exc).__name__}: {exc}")
         self.baseline = baseline
+        self.meta = {**worker.code_version(), "cpu_governor": self.fs.read(f"{CPU}/cpu0/cpufreq/scaling_governor")}
 
     def target_for(self, name):
         target = copy.deepcopy(self.baseline)
@@ -475,17 +511,23 @@ class Runner:
                    ("경과 / 남은 예상", f"{minutes(elapsed)} / {minutes(eta)}", True),
                    ("누적 통제 실패", f"{self.failures} / {self.runs_done} 실행", True)]
         state = "done" if all(r["control"]["ok"] for r in runs) else "partial"
-        send_card(self.settings, f"{self.tag()} 라운드 {rnd}/{total}", state, fields, self.url, everyone=False)
+        send_card(self.settings, f"{self.tag()} 라운드 {rnd}/{total}", state, fields, self.url, everyone=False,
+                  meta=self.meta)
 
     def notify_start(self, order):
-        variants = "\n".join(f"{variant_label(v)}: {json.dumps(v.get('settings') or {}, ensure_ascii=False)}"
-                             f" / 요청 {len(v['requests'])}개" for v in self.plan["variants"])
+        variants = "\n".join(f"{variant_label(v)}: {settings_text(v.get('settings') or {})} / 요청 {len(v['requests'])}개"
+                             for v in self.plan["variants"])
+        counts = {len(v["requests"]) for v in self.plan["variants"]}
+        total = sum(len(v["requests"]) for v in self.plan["variants"])
+        per_round = (f"{total}개 (변형 {len(self.plan['variants'])} × 요청 {counts.pop()}개)" if len(counts) == 1
+                     else f"{total}개")
         fields = [("실험 이슈", self.url, False), ("라운드", self.plan["rounds"], True),
-                  ("라운드당 실행", sum(len(v["requests"]) for v in self.plan["variants"]), True),
+                  ("라운드당 요청", per_round, True), ("요청마다 반복", repeats_text(self.plan), True),
                   ("시드", self.plan.get("seed", 1), True), ("변형", variants, False),
                   ("1라운드 순서", " → ".join(order[0]), True),
                   ("전원", power_text(snapshot(self.fs, self.paths)["power"]), True)]
-        send_card(self.settings, f"{self.tag()} 통제 실험 시작", "start", fields, self.url, everyone=True)
+        send_card(self.settings, f"{self.tag()} 통제 실험 시작", "start", fields, self.url, everyone=True,
+                  meta=self.meta)
 
     def notify_end(self, state, done_rounds, started, note, restored, problems):
         fields = [("결과", state, True), ("완료 라운드", f"{done_rounds}/{self.plan['rounds']}", True),
@@ -496,7 +538,8 @@ class Runner:
         if note:
             fields.append(("사유", note, False))
         color = state if state in notify.COLORS else "failed"
-        send_card(self.settings, f"{self.tag()} 통제 실험 종료", color, fields, self.url, everyone=True)
+        send_card(self.settings, f"{self.tag()} 통제 실험 종료", color, fields, self.url, everyone=True,
+                  meta=getattr(self, "meta", None))
 
     def final_state(self):
         if self.runs_done and not self.runs_with_data:
