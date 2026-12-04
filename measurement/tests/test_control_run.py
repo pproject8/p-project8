@@ -20,6 +20,7 @@ def make_sysfs(root):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(f"{value}\n")
     put(cr.NO_TURBO, 0)
+    put(f"{CPU}/cpu0/cpufreq/scaling_governor", "performance")
     for cpu in range(16):
         put(f"{CPU}/cpu{cpu}/cpufreq/scaling_min_freq", 400000)
         put(f"{CPU}/cpu{cpu}/cpufreq/scaling_max_freq", 4700000 if cpu < 8 else 3400000)
@@ -241,7 +242,7 @@ class RunnerTests(Base):
         f = self.fields(1)
         self.assertIn("b-t01: pp512 t1 22.30 / tg128 t1 7.90 tok/s, 2100 MHz (통과)", f["변형 B (터보 끔)"])
         self.assertEqual(f["온도 평균 / 최고"], "80.0 / 93 °C")
-        self.assertEqual(f["전원"], "어댑터 연결, 배터리 85% Charging")
+        self.assertEqual(f["전원"], "어댑터 연결, 배터리 85% 충전 중")
         self.assertEqual(f["열 제한 증가"], "패키지 +0회, 코어 +0회")
         self.assertIn(" / ", f["경과 / 남은 예상"])
         self.assertEqual(f["누적 통제 실패"], "0 / 3 실행")
@@ -249,6 +250,34 @@ class RunnerTests(Base):
         self.assertEqual(len((out / "runs.jsonl").read_text().splitlines()), 9)
         self.assertTrue(json.loads((out / "summary.json").read_text())["restored"])
         self.assertFalse((self.dir / "control" / cr.ACTIVE).exists())
+
+    def test_start_notice_reads_plainly_and_every_card_has_code_footer(self):
+        with patch("control_run.worker.code_version", return_value={"pipeline_commit": "06d441cabc", "pipeline_dirty": False}):
+            self.runner(self.fake_run(), self.plan(rounds=1)).run()
+        start = self.fields(0)
+        self.assertEqual(start["라운드당 요청"], "3개")
+        self.assertEqual(self.fields(0)["변형"].splitlines()[0], "A (터보 켬): 설정 변경 없음 (시작 값) / 요청 1개")
+        self.assertEqual(self.fields(0)["변형"].splitlines()[1],
+                         "B (터보 끔): 터보 끔 (no_turbo=1), 코어 클럭 0-7: 2.1~2.1 GHz, PL2 28 W, "
+                         "언코어 클럭 3~3 GHz / 요청 2개")
+        self.assertEqual(start["요청마다 반복"], "?")
+        for k in self.sent:
+            self.assertEqual(k["embed"]["footer"]["text"], "commit 06d441c | dirty False | governor performance")
+
+    def test_repeat_count_comes_from_request_files(self):
+        plan = self.plan([{"name": "A", "settings": {}, "requests": ["a.yaml", "b.yaml"]}], rounds=1)
+        for r in ("a.yaml", "b.yaml"):
+            (self.dir / r).write_text("name: x\nrepeat: 3\n")
+        self.assertEqual(cr.repeats_text(plan), "3회")
+        even = self.plan([{"name": "A", "settings": {}, "requests": ["a.yaml"]},
+                          {"name": "B", "settings": {"no_turbo": 1}, "requests": ["b.yaml"]}], rounds=1)
+        for r in ("a.yaml", "b.yaml"):
+            (self.dir / r).write_text("name: x\nrepeat: 3\n")
+        self.runner(self.fake_run(), even).run()
+        self.assertEqual(self.fields(0)["라운드당 요청"], "2개 (변형 2 × 요청 1개)")
+        self.assertEqual(self.fields(0)["요청마다 반복"], "3회")
+        self.assertEqual(cr.power_text({"adapter_online": False, "battery_percent": 40, "battery_status": "Discharging"}),
+                         "어댑터 없음, 배터리 40% 방전 중")
 
     def test_interrupt_restores_settings_and_sends_failed_end(self):
         def interrupted(request, settings, req_id):
