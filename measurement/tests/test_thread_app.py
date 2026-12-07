@@ -126,6 +126,29 @@ class HardwareTests(unittest.TestCase):
 
 
 class AppTests(unittest.TestCase):
+    def test_manual_works_without_hardware_detection(self):
+        hardware = {"supported": False, "reason": "P/E 정보 없음"}
+        status, value = api_result("/api/recommend?mode=manual&p=4&e=8&h=4&q=90", hardware)
+        self.assertEqual(status, 200)
+        self.assertEqual(value["threads"], 10)
+        self.assertEqual(value["input_source"], "manual")
+        self.assertEqual(value["hardware_counts"], {"p": 4, "e": 8, "h": 4})
+        self.assertAlmostEqual(value["estimated_percent"], 89.30441061722101)
+        auto = api_result("/api/recommend?q=90", {"supported": True, "p": 4, "e": 8, "h": 4})[1]
+        self.assertEqual(auto["input_source"], "auto")
+        self.assertEqual(auto["threads"], value["threads"])
+
+    def test_manual_rejects_invalid_counts_and_partial_modes(self):
+        hardware = {"supported": False, "reason": "미탐지"}
+        queries = ["mode=manual&p=0&e=8&h=0&q=90", "mode=manual&p=4&e=-1&h=0&q=90",
+                   "mode=manual&p=4&e=8&h=5&q=90", "mode=manual&p=4.5&e=8&h=0&q=90",
+                   "mode=manual&p=4&e=8&h=&q=90", "mode=manual&p=4&p=5&e=8&h=0&q=90",
+                   "mode=manual&p=4&e=8&q=90", "p=4&e=8&h=4&q=90",
+                   "mode=manual&p=4&e=8&h=0&q=nan", "mode=manual&p=4096&e=1&h=0&q=90"]
+        for query in queries:
+            with self.subTest(query=query):
+                self.assertEqual(api_result('/api/recommend?' + query, hardware)[0], 400)
+
     def test_cli_without_measurement(self):
         hardware = {"supported": True, "p": 4, "e": 8, "h": 4}
         with patch("thread_app.detect_hardware", return_value=hardware), patch("sys.argv", ["thread_app.py", "--q", "90"]), patch("builtins.print") as output:
@@ -161,6 +184,10 @@ class AppTests(unittest.TestCase):
                     self.assertEqual(json.load(response), hardware)
                 with urlopen(base + "/api/recommend?q=90") as response:
                     self.assertEqual(json.load(response)["threads"], 10)
+                with urlopen(base + "/api/recommend?mode=manual&p=4&e=8&h=4&q=90") as response:
+                    result = json.load(response)
+                    self.assertEqual(result["threads"], 10)
+                    self.assertEqual(result["input_source"], "manual")
                 with self.assertRaises(HTTPError) as error:
                     urlopen(base + "/api/recommend?q=nan")
                 self.assertEqual(error.exception.code, 400)

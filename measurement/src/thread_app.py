@@ -15,13 +15,23 @@ def api_result(path, hardware):
         return 200, hardware
     if url.path != "/api/recommend":
         return 404, {"error": "페이지를 찾을 수 없습니다."}
-    if not hardware["supported"]:
-        return 422, {"error": hardware["reason"]}
     try:
         query = parse_qs(url.query, keep_blank_values=True)
-        if set(query) != {"q"} or len(query["q"]) != 1:
-            raise ValueError("성능 비율 q를 하나 입력하세요.")
-        return 200, recommend(hardware["p"], hardware["e"], hardware["h"], float(query["q"][0]))
+        manual = query.get("mode") == ["manual"]
+        expected = {"q", "mode", "p", "e", "h"} if manual else {"q"}
+        if set(query) != expected or any(len(values) != 1 for values in query.values()):
+            raise ValueError("성능 비율과 코어 구성을 각각 하나씩 입력하세요.")
+        if manual:
+            try:
+                counts = {key: int(query[key][0]) for key in ("p", "e", "h")}
+            except ValueError:
+                raise ValueError("P코어, E코어, 추가 HT 수는 정수로 입력하세요.") from None
+        else:
+            if not hardware["supported"]:
+                return 422, {"error": hardware["reason"]}
+            counts = {key: hardware[key] for key in ("p", "e", "h")}
+        result = recommend(counts["p"], counts["e"], counts["h"], float(query["q"][0]))
+        return 200, {**result, "input_source": "manual" if manual else "auto", "hardware_counts": counts}
     except ValueError as exc:
         return 400, {"error": str(exc)}
 
