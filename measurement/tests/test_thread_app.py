@@ -1,5 +1,6 @@
 import json
 import math
+import struct
 import sys
 import tempfile
 import threading
@@ -12,6 +13,7 @@ from urllib.request import urlopen
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from thread_recommend import recommend, relative_time
 from thread_hardware import cpu_list, detect_hardware
+from thread_windows import parse_core_records, detect_windows
 from thread_app import Handler, api_result, main
 from http.server import ThreadingHTTPServer
 
@@ -111,7 +113,7 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(result["e"], 7)
 
     def test_unsupported_and_inconsistent_topology(self):
-        self.assertFalse(detect_hardware(system="Windows")["supported"])
+        self.assertFalse(detect_hardware(system="Darwin")["supported"])
         self.info.write_text("vendor_id : AuthenticAMD")
         self.assertFalse(self.detect()["supported"])
         self.info.write_text("vendor_id : GenuineIntel")
@@ -123,6 +125,50 @@ class HardwareTests(unittest.TestCase):
         for value in ("", "2-1", "-1", "0-99999999", "a", "1-2-3"):
             with self.assertRaises(ValueError):
                 cpu_list(value)
+
+
+class WindowsHardwareTests(unittest.TestCase):
+    @staticmethod
+    def record(efficiency, mask, group=0):
+        value = bytearray(48)
+        struct.pack_into('<II', value, 0, 0, 48)
+        struct.pack_into('<BB', value, 8, int(mask.bit_count() > 1), efficiency)
+        struct.pack_into('<H', value, 30, 1)
+        struct.pack_into('<QH', value, 32, mask, group)
+        return bytes(value)
+
+    def test_windows_hybrid_and_ht(self):
+        data = b''.join(self.record(1, 3 << (i * 2)) for i in range(4))
+        data += b''.join(self.record(0, 1 << i) for i in range(8, 16))
+        with patch('thread_windows.windows_snapshot', return_value=('GenuineIntel', 'Fixture Intel', data, 65535, 65535)):
+            value = detect_windows()
+            self.assertTrue(value['supported'])
+            self.assertEqual((value['p'], value['e'], value['h']), (4, 8, 4))
+            self.assertEqual(detect_hardware(system='Windows'), value)
+
+    def test_windows_no_ht_and_three_classes(self):
+        data = self.record(2, 1) + self.record(2, 2) + self.record(1, 4) + self.record(0, 8)
+        with patch('thread_windows.windows_snapshot', return_value=('GenuineIntel', 'Fixture', data, 15, 15)):
+            value = detect_windows()
+            self.assertEqual((value['p'], value['e'], value['h']), (2, 2, 0))
+            self.assertEqual(value['efficiency_classes'], [0, 1, 2])
+
+    def test_windows_ambiguous_restricted_and_vendor(self):
+        cases = [('GenuineIntel', 'Fixture', self.record(0, 1), 1, 1),
+                 ('GenuineIntel', 'Fixture', self.record(1, 1) + self.record(0, 2), 1, 3),
+                 ('AuthenticAMD', 'Fixture', self.record(1, 1) + self.record(0, 2), 3, 3)]
+        for snapshot in cases:
+            with patch('thread_windows.windows_snapshot', return_value=snapshot):
+                self.assertFalse(detect_windows()['supported'])
+        with patch('thread_windows.windows_snapshot', side_effect=OSError('unavailable')):
+            self.assertFalse(detect_windows()['supported'])
+
+    def test_windows_malformed_records(self):
+        for data in (b'', b'x', bytes(48), self.record(1, 1)[:-1],
+                     self.record(1, 1) * 2, self.record(1, 1, group=1)):
+            with self.subTest(length=len(data)):
+                with self.assertRaises(ValueError):
+                    parse_core_records(data)
 
 
 class AppTests(unittest.TestCase):

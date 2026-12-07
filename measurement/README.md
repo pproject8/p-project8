@@ -18,7 +18,7 @@ TTFT는 TPS 다음, 캐시를 비우는 별도 로딩 이전에 측정합니다.
 실제 측정 없이 장비의 코어 구성과 성능 비율로 추천합니다.
 Python 3 기본 라이브러리만 사용합니다. sudo는 필요하지 않습니다.
 
-1. Linux 장비에서 저장소의 measurement 폴더로 이동하세요.
+1. Windows 또는 Linux 장비에서 저장소의 measurement 폴더로 이동하세요.
 2. 다음 명령으로 로컬 앱을 실행하세요.
 
 ```sh
@@ -47,7 +47,21 @@ P는 물리 P코어 수, E는 물리 E코어 수입니다.
 H는 첫 스레드를 제외한 추가 HT 수입니다. 전체 논리 CPU는 P+E+H입니다.
 온라인 CPU만 읽습니다. CPU 접근 제한이나 식별 정보 누락 시 원인을 표시합니다.
 자동 탐지로 추측하지 않고 수동 입력을 제공합니다.
-Windows와 macOS의 자동 탐지는 지원하지 않지만 수동 입력은 가능합니다.
+Windows는 64비트 Python에서 자동 탐지합니다.
+`start-thread-app.cmd`를 더블클릭하면 WSL 없이 실행됩니다.
+Windows 실행 주소는 http://127.0.0.1:8767 입니다.
+CMD에서 `py -3 src/thread_app.py --serve --port 8767`로 실행해도 됩니다.
+Python 실행 창은 사용 중 열어 두세요. 종료는 Ctrl+C입니다.
+
+Windows는 GetLogicalProcessorInformationEx의 EfficiencyClass를 읽습니다.
+최고 등급을 P, 나머지 등급을 E로 집계합니다.
+E와 저전력 E가 여러 등급이면 같은 E 계수를 적용하는 추정입니다.
+같은 물리 코어의 논리 CPU 수에서 추가 HT를 계산합니다.
+등급 구분이 없거나 다중 프로세서 그룹이면 수동 입력을 제공합니다.
+실제 코어 정보만 읽으며 부하나 벤치마크를 실행하지 않습니다.
+공식 근거: https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-processor_relationship
+
+macOS는 수동 입력만 지원합니다.
 
 [PR #96](https://github.com/pproject8/p-project8/pull/96)의
 4fa500d8ae0d3fc5ce65e60384eb1abf8340dd90 버전을 사용합니다.

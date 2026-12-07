@@ -1,4 +1,4 @@
-"""Linux sysfs를 읽기만 한다. 코어 종류를 추측하지 않는다."""
+"""운영체제의 코어 정보를 읽기만 한다."""
 import os
 import platform
 from pathlib import Path
@@ -20,8 +20,11 @@ def cpu_list(text):
 
 def detect_hardware(root=Path("/sys"), cpuinfo=Path("/proc/cpuinfo"), system=None, allowed=None):
     info = {"supported": False, "system": system or platform.system(), "model": "확인 불가"}
+    if info["system"] == "Windows":
+        from thread_windows import detect_windows
+        return detect_windows()
     if info["system"] != "Linux":
-        return {**info, "reason": "현재 자동 탐지는 Linux만 지원합니다."}
+        return {**info, "reason": "자동 탐지는 Windows와 Linux를 지원합니다. 수동 입력을 사용하세요."}
     try:
         raw = cpuinfo.read_text()
         for line in raw.splitlines():
