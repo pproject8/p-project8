@@ -113,7 +113,7 @@ class HardwareTests(unittest.TestCase):
         self.assertEqual(result["e"], 7)
 
     def test_unsupported_and_inconsistent_topology(self):
-        self.assertFalse(detect_hardware(system="Darwin")["supported"])
+        self.assertFalse(detect_hardware(system="UnsupportedOS")["supported"])
         self.info.write_text("vendor_id : AuthenticAMD")
         self.assertFalse(self.detect()["supported"])
         self.info.write_text("vendor_id : GenuineIntel")
