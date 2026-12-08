@@ -3,3 +3,8 @@ __pycache__/
 settings.yaml
 work/
 .test-deps/
+
+# 데스크톱 패키징 산출물
+/.desktop-build-env/
+/.desktop-build/
+/dist/
