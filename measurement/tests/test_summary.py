@@ -34,6 +34,17 @@ class SummaryTests(unittest.TestCase):
         self.result();rc,out,err=self.run_summary()
         self.assertEqual(rc,0);self.assertIn('미기록',out);self.assertIn('80.00 ± 1.00',out)
         self.assertNotIn('0 bytes',out)
+    def test_power_summary_and_legacy_missing(self):
+        self.result(meta={'finished':'yes','cpu_monitor':{'conditions':[
+            {'order':1,'power':{'package':{'mean_w':20,'max_w':25,'joules_per_token':0.25}}}]}})
+        rc,out,err=self.run_summary()
+        self.assertEqual(rc,0,err)
+        self.assertIn('20.00 W / 25.00 W',out)
+        self.assertIn('0.2500 J/tok',out)
+        self.result('20261102-000001-old')
+        rc,out,err=self.run_summary()
+        self.assertIn('패키지 전력 평균 / 최고: 미기록 / 미기록',out)
+
     def test_temperature_uses_condition_metadata(self):
         result = self.result(meta={
             'finished': 'yes', 'ok': 1, 'failed': 0,
