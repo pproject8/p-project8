@@ -1,4 +1,6 @@
 """외부 통신과 측정이 없는 데스크톱 추천 앱."""
+import platform
+import sys
 try:
     import tkinter as tk
     from tkinter import ttk
@@ -63,11 +65,13 @@ class DesktopApp:
         root.configure(bg="#edf3f6")
         style = ttk.Style(root)
         style.theme_use("clam")
+        family = "맑은 고딕" if platform.system() == "Windows" else "Helvetica"
         style.configure("TFrame", background="#edf3f6")
-        style.configure("TLabel", background="#edf3f6", foreground="#183346", font=("맑은 고딕", 11))
-        style.configure("Title.TLabel", font=("맑은 고딕", 24, "bold"))
-        style.configure("Result.TLabel", font=("맑은 고딕", 30, "bold"), foreground="#176478")
-        style.configure("TButton", font=("맑은 고딕", 11), padding=(14, 10))
+        style.configure("TLabel", background="#edf3f6", foreground="#183346", font=(family, 11))
+        style.configure("Title.TLabel", font=(family, 24, "bold"))
+        style.configure("Result.TLabel", font=(family, 30, "bold"), foreground="#176478")
+        style.configure("TButton", font=(family, 11), padding=(14, 10))
+        self.family = family
         self.frame = ttk.Frame(root, padding=28)
         self.frame.pack(fill="both", expand=True)
         self.show_notice()
@@ -91,7 +95,6 @@ class DesktopApp:
         self.auto_button.pack(fill="x", pady=8)
         self.manual_button = ttk.Button(self.frame, text="직접 입력하기", command=lambda: self.show_calculator("manual"))
         self.manual_button.pack(fill="x", pady=8)
-        self.label("PR #96의 근사식으로 계산합니다. 실제 최적 성능을 측정하지 않습니다.")
         self.auto_button.focus_set()
 
     def show_calculator(self, mode):
@@ -105,6 +108,8 @@ class DesktopApp:
             ttk.Button(self.frame, text="처음으로", command=self.show_notice).pack(fill="x", pady=8)
             return
         text = hardware["model"] if mode == "auto" else "사용자 입력 구성 · 실제 기기 정보는 읽지 않습니다."
+        if mode == "auto" and hardware.get('system') == 'Darwin':
+            text += " · Intel 경험식 적용 (Mac 성능 미검증)"
         self.label(text)
         self.fields = {}
         row = ttk.Frame(self.frame)
@@ -116,7 +121,7 @@ class DesktopApp:
             ttk.Label(cell, text=title).pack(anchor="w")
             value = str(hardware[key]) if mode == "auto" else ""
             variable = tk.StringVar(value=value)
-            entry = ttk.Entry(cell, textvariable=variable, width=12, font=("맑은 고딕", 12))
+            entry = ttk.Entry(cell, textvariable=variable, width=12, font=(self.family, 12))
             entry.pack(fill="x", pady=6)
             if mode == "auto":
                 entry.configure(state="readonly")
@@ -124,7 +129,7 @@ class DesktopApp:
         self.label("추가 HT는 첫 스레드를 제외한 논리 CPU 수입니다. 0 이상 P코어 수 이하로 입력하세요.")
         ttk.Label(self.frame, text="원하는 성능 비율 (50~100%)").pack(anchor="w")
         self.q = tk.StringVar(value="90")
-        ttk.Entry(self.frame, textvariable=self.q, width=12, font=("맑은 고딕", 12)).pack(anchor="w", pady=8)
+        ttk.Entry(self.frame, textvariable=self.q, width=12, font=(self.family, 12)).pack(anchor="w", pady=8)
         self.calculate_button = ttk.Button(self.frame, text="추천 계산", command=self.calculate)
         self.calculate_button.pack(anchor="w", pady=4)
         self.answer = tk.StringVar()
@@ -156,6 +161,20 @@ def main():
     if tk is None:
         raise RuntimeError("데스크톱 창을 실행하려면 Tk가 포함된 Python이 필요합니다.")
     root = tk.Tk()
+    if sys.argv[1:] == ['--smoke-test']:
+        root.withdraw()
+        def forbidden_read():
+            raise AssertionError('선택 전 CPU 읽기')
+        app = DesktopApp(root, Session(forbidden_read))
+        app.manual_button.invoke()
+        for key, value in [('p', '4'), ('e', '8'), ('h', '4')]:
+            app.fields[key].set(value)
+        app.calculate_button.invoke()
+        root.update_idletasks()
+        if app.answer.get() != '10스레드':
+            raise AssertionError('패키지 계산 검증 실패')
+        root.destroy()
+        return
     DesktopApp(root)
     root.mainloop()
 

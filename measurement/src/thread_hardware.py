@@ -23,8 +23,11 @@ def detect_hardware(root=Path("/sys"), cpuinfo=Path("/proc/cpuinfo"), system=Non
     if info["system"] == "Windows":
         from thread_windows import detect_windows
         return detect_windows()
+    if info["system"] == "Darwin":
+        from thread_macos import detect_macos
+        return detect_macos()
     if info["system"] != "Linux":
-        return {**info, "reason": "자동 탐지는 Windows와 Linux를 지원합니다. 수동 입력을 사용하세요."}
+        return {**info, "reason": "자동 탐지는 Windows, Linux, macOS를 지원합니다. 수동 입력을 사용하세요."}
     try:
         raw = cpuinfo.read_text()
         for line in raw.splitlines():

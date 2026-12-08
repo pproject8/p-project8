@@ -13,6 +13,15 @@ CPU 사용률, 클럭, 패키지 온도, 메모리도 기록합니다.
 TTFT는 TPS 다음, 캐시를 비우는 별도 로딩 이전에 측정합니다. 기존 명령과 `ttft.csv`, `./summary`를 유지하며 `shuffle`/`seed`로 TTFT 순서도 제어합니다. [측정 정의와 실패 처리](docs/ttft.md)를 확인하세요.
 
 
+## Mac 데스크톱 앱
+
+Python을 포함한 `.app`을 macOS에서 빌드합니다.
+Apple Silicon과 Intel Mac용 ZIP을 별도로 만듭니다.
+빌드는 `bash measurement/build-macos.sh`로 실행합니다.
+GitHub Actions의 Mac desktop build도 사용할 수 있습니다.
+실제 측정 없이 PR #96의 계수를 그대로 적용한 추정입니다.
+[사용법과 배포 제한](docs/macos-app.md)을 확인하세요.
+
 ## Windows 데스크톱 앱
 
 브라우저나 서버 없이 독립 창으로 실행합니다.
@@ -81,7 +90,7 @@ E와 저전력 E가 여러 등급이면 같은 E 계수를 적용하는 추정�
 실제 코어 정보만 읽으며 부하나 벤치마크를 실행하지 않습니다.
 공식 근거: https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-processor_relationship
 
-macOS는 수동 입력만 지원합니다.
+macOS는 sysctl 성능 등급과 물리 코어 정보를 읽습니다. 탐지 실패 시 직접 입력합니다.
 
 [PR #96](https://github.com/pproject8/p-project8/pull/96)의
 4fa500d8ae0d3fc5ce65e60384eb1abf8340dd90 버전을 사용합니다.

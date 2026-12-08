@@ -1,0 +1,42 @@
+name: Mac desktop build
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/72-thread-app]
+    paths:
+      - 'measurement/src/thread_*.py'
+      - 'measurement/tests/test_thread_*.py'
+      - 'measurement/build-macos.sh'
+      - 'measurement/docs/macos-app.md'
+      - '.github/workflows/thread-guide-macos.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            architecture: arm64
+          - os: macos-15-intel
+            architecture: x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: ${{ matrix.architecture }}
+      - name: Unit tests
+        run: python3 -m unittest discover -s measurement/tests -p 'test_thread_*.py' -v
+      - name: Build and check app
+        run: bash measurement/build-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ThreadGuide-macOS-${{ matrix.architecture }}
+          path: |
+            measurement/dist/ThreadGuide-macOS-*.zip
+            measurement/dist/ThreadGuide-macOS-*.zip.sha256
+          if-no-files-found: error
