@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -170,12 +171,14 @@ def run_monitored(cmd, monitor_path, context, timeout, interval=1.0):
     last_ticks = 0
     last_elapsed = 0.0
     error = None
-    power = PowerMonitor()
-    power.sample()  # Energy baseline before launching the monitored process.
     started = time.monotonic()
+    power = PowerMonitor(origin=started)
+    power.sample()  # Energy baseline before launching the monitored process.
     timed_out = False
     loading = {"status": "marker_missing", "startup_to_warmup_s": None,
                "lower_bound_s": None, "upper_bound_s": None}
+    measurement = {"status": "marker_missing", "start_s": None,
+                   "lower_bound_s": None, "upper_bound_s": None}
     stderr_offset = 0
     stderr_tail = b""
     last_progress_check = 0.0
@@ -260,6 +263,10 @@ def run_monitored(cmd, monitor_path, context, timeout, interval=1.0):
                         loading.update(status="ok", startup_to_warmup_s=round(observed, 6),
                                        lower_bound_s=round(last_progress_check, 6),
                                        upper_bound_s=round(observed, 6))
+                    if measurement["status"] == "marker_missing" and re.search(
+                            rb"llama-bench: benchmark \d+/\d+: (?:prompt|generation) run 1/\d+", combined):
+                        measurement.update(status="ok", start_s=observed,
+                                           lower_bound_s=last_progress_check, upper_bound_s=observed)
                     stderr_tail = combined[-256:]
                     last_progress_check = before_read
 
@@ -296,7 +303,7 @@ def run_monitored(cmd, monitor_path, context, timeout, interval=1.0):
         stderr_text = stderr.read().decode("utf-8", errors="replace")
 
     summary = {
-        **context, "pid": proc.pid, "loading": loading,
+        **context, "pid": proc.pid, "loading": loading, "measurement": measurement,
         "status": "partial" if error and samples else "unavailable" if error else "ok",
         "samples": samples,
         "elapsed_s": round(last_elapsed, 6) if samples else None,
@@ -304,7 +311,7 @@ def run_monitored(cmd, monitor_path, context, timeout, interval=1.0):
         "avg_cpu_percent": round(last_ticks / ticks_per_second / last_elapsed * 100, 3) if samples else None,
         "max_cpu_percent": round(max_percent, 3) if samples else None,
         "io_and_faults": counters.summary(),
-        "power": power.summary(),
+        "power": power.summary(measurement_start_s=measurement["start_s"]),
         "temperature": {
             "samples": len(temperature_values),
             "status_counts": temperature_status_counts,

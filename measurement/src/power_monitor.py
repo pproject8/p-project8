@@ -9,41 +9,63 @@ import time
 DOMAINS = ("package", "core", "uncore")
 ROOT = Path("/sys/class/powercap")
 POWER_FIELDS = [field for d in DOMAINS for field in
-                (f"cpu_{d}_power_w", f"cpu_{d}_power_status")]
+                (f"cpu_{d}_power_w", f"cpu_{d}_power_status",
+                 f"cpu_{d}_energy_start_s", f"cpu_{d}_energy_end_s", f"cpu_{d}_energy_j")]
 
 
 def empty_power(status):
     return {k: v for d in DOMAINS for k, v in
-            ((f"cpu_{d}_power_w", None), (f"cpu_{d}_power_status", status))}
+            ((f"cpu_{d}_power_w", None), (f"cpu_{d}_power_status", status),
+             (f"cpu_{d}_energy_start_s", None), (f"cpu_{d}_energy_end_s", None),
+             (f"cpu_{d}_energy_j", None))}
+
+
+def read_energies(paths):
+    """Read denied fixed RAPL paths with at most one bounded sudo process."""
+    values, denied = {}, []
+    for path in paths:
+        try:
+            values[path] = (int(path.read_text().strip()), "ok")
+        except PermissionError:
+            if (path.name == "energy_uj" and path.parent.parent == ROOT
+                    and re.fullmatch(r"intel-rapl:\d+(?::\d+)?", path.parent.name)):
+                denied.append(path)
+            else:
+                values[path] = (None, "permission_denied")
+        except (ValueError, UnicodeError):
+            values[path] = (None, "invalid_value")
+        except OSError:
+            values[path] = (None, "read_error")
+    if denied:
+        try:
+            result = subprocess.run(["sudo", "-n", "/bin/cat", *map(str, denied)],
+                                    capture_output=True, text=True, timeout=0.5)
+            # A failed cat may omit a line. Never assign shifted values to domains.
+            if result.returncode:
+                status = "permission_denied"
+            else:
+                lines = result.stdout.splitlines()
+                if len(lines) != len(denied):
+                    raise ValueError("Incomplete RAPL batch")
+                parsed = [int(line.strip()) for line in lines]
+                values.update({p: (v, "ok") for p, v in zip(denied, parsed)})
+                return values
+        except (OSError, subprocess.TimeoutExpired):
+            status = "read_error"
+        except (ValueError, UnicodeError):
+            status = "invalid_value"
+        values.update({p: (None, status) for p in denied})
+    return values
 
 
 def read_energy(path):
-    """Use existing noninteractive sudo access only for a fixed RAPL energy path."""
-    try:
-        return int(path.read_text().strip()), "ok"
-    except PermissionError:
-        # Custom roots used by tests cannot invoke privileged commands.
-        if path.parent.parent != ROOT or not re.fullmatch(r"intel-rapl:\d+(?::\d+)?", path.parent.name):
-            return None, "permission_denied"
-        try:
-            result = subprocess.run(["sudo", "-n", "/bin/cat", str(path)],
-                                    capture_output=True, text=True, timeout=0.5)
-            if result.returncode:
-                return None, "permission_denied"
-            return int(result.stdout.strip()), "ok"
-        except (OSError, subprocess.TimeoutExpired):
-            return None, "read_error"
-        except (ValueError, UnicodeError):
-            return None, "invalid_value"
-    except (ValueError, UnicodeError):
-        return None, "invalid_value"
-    except OSError:
-        return None, "read_error"
+    return read_energies([path])[path]
 
 
 class PowerMonitor:
-    def __init__(self, root=ROOT, clock=time.monotonic, reader=read_energy):
+    def __init__(self, root=ROOT, clock=time.monotonic, reader=read_energies, origin=None):
         self.clock, self.reader = clock, reader
+        self.origin = self.clock() if origin is None else origin
         self.zones, self.previous, self.values = {}, {}, {d: [] for d in DOMAINS}
         self.states = {d: {} for d in DOMAINS}
         self.default = "sensor_not_found" if sys.platform.startswith("linux") else "unsupported"
@@ -72,12 +94,16 @@ class PowerMonitor:
 
     def sample(self, final=False):
         row = empty_power("process_exited" if final else self.default)
+        if not final:
+            before = self.clock()
+            energies = self.reader([p / "energy_uj" for p in self.zones.values()])
+            after = self.clock()
+            now = (before + after) / 2 - self.origin
         for domain in DOMAINS:
             status = row[f"cpu_{domain}_power_status"]
             if not final and domain in self.zones:
                 path = self.zones[domain]
-                energy, status = self.reader(path / "energy_uj")
-                now = self.clock()
+                energy, status = energies[path / "energy_uj"]
                 try:
                     maximum = int((path / "max_energy_range_uj").read_text().strip())
                 except (OSError, ValueError, UnicodeError):
@@ -98,7 +124,10 @@ class PowerMonitor:
                         seconds = now - old[1]
                         watts = delta / 1e6 / seconds
                         row[f"cpu_{domain}_power_w"] = watts
-                        self.values[domain].append((delta / 1e6, seconds, watts))
+                        row[f"cpu_{domain}_energy_start_s"] = old[1]
+                        row[f"cpu_{domain}_energy_end_s"] = now
+                        row[f"cpu_{domain}_energy_j"] = delta / 1e6
+                        self.values[domain].append((delta / 1e6, seconds, watts, old[1], now))
                         status = "ok"
                     elif old:
                         status = "counter_reset"
@@ -107,9 +136,11 @@ class PowerMonitor:
             counts[status] = counts.get(status, 0) + 1
         return row
 
-    def summary(self):
+    def summary(self, measurement_start_s=None):
         result = {"source": "RAPL energy_uj", "scope": "whole package during live process samples, including startup and internal warmup; final row excluded",
-                  "joules_per_token_method": "mean_w / benchmark avg_ts (estimate, not isolated inference energy)"}
+                  "timestamp_method": "midpoint of batch energy read, seconds from monitor origin",
+                  "measurement_start_s": measurement_start_s,
+                  "joules_per_token_method": "fully post-warmup interval mean_w / benchmark avg_ts; sampled-window estimate, not total inference energy"}
         for domain in DOMAINS:
             values = self.values[domain]
             joules = sum(x[0] for x in values)
@@ -120,11 +151,20 @@ class PowerMonitor:
                               "sampled_energy_j": joules if values else None,
                               "sampled_seconds": seconds if values else None,
                               "joules_per_token": None}
+            measured = [v for v in values if measurement_start_s is not None and v[3] >= measurement_start_s]
+            measured_seconds = sum(v[1] for v in measured)
+            measured_joules = sum(v[0] for v in measured)
+            result[domain]["measurement"] = {
+                "status": "marker_missing" if measurement_start_s is None else "ok" if measured else "no_complete_interval",
+                "samples": len(measured), "sampled_energy_j": measured_joules if measured else None,
+                "sampled_seconds": measured_seconds if measured else None,
+                "mean_w": measured_joules / measured_seconds if measured_seconds else None,
+            }
         return result
 
 
 def attach_token_energy(summary, rows):
-    """Package power divided by throughput, explicitly marked as an estimate."""
+    """Only post-internal-warmup intervals can contribute to the estimate."""
     power = summary.get("power")
     if not power:
         return
@@ -138,5 +178,5 @@ def attach_token_energy(summary, rows):
             pass
     for domain in DOMAINS:
         entry = power.get(domain, {})
-        watts = entry.get("mean_w")
+        watts = (entry.get("measurement") or {}).get("mean_w")
         entry["joules_per_token"] = watts / rate if watts is not None and rate else None
