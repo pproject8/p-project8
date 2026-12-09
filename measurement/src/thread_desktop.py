@@ -59,20 +59,17 @@ class DesktopApp:
     def __init__(self, root, session=None):
         self.root = root
         self.session = session if session is not None else Session()
+        self.family = "맑은 고딕" if platform.system() == "Windows" else "Helvetica"
         root.title("Thread Guide | 스레드 추천")
-        root.geometry("780x760")
-        root.minsize(620, 660)
-        root.configure(bg="#edf3f6")
+        root.geometry("920x700")
+        root.minsize(860, 680)
+        root.configure(bg="#fafafa")
         style = ttk.Style(root)
         style.theme_use("clam")
-        family = "맑은 고딕" if platform.system() == "Windows" else "Helvetica"
-        style.configure("TFrame", background="#edf3f6")
-        style.configure("TLabel", background="#edf3f6", foreground="#183346", font=(family, 11))
-        style.configure("Title.TLabel", font=(family, 24, "bold"))
-        style.configure("Result.TLabel", font=(family, 30, "bold"), foreground="#176478")
-        style.configure("TButton", font=(family, 11), padding=(14, 10))
-        self.family = family
-        self.frame = ttk.Frame(root, padding=28)
+        style.configure("TEntry", padding=8, fieldbackground="#ffffff", foreground="#171717",
+                        bordercolor="#d4d4d4", lightcolor="#d4d4d4", darkcolor="#d4d4d4")
+        style.map("TEntry", fieldbackground=[("readonly", "#fafafa")])
+        self.frame = tk.Frame(root, bg="#fafafa", padx=28, pady=22)
         self.frame.pack(fill="both", expand=True)
         self.show_notice()
 
@@ -80,66 +77,125 @@ class DesktopApp:
         for widget in self.frame.winfo_children():
             widget.destroy()
 
-    def label(self, text, **kw):
-        widget = ttk.Label(self.frame, text=text, wraplength=550, justify="left", **kw)
-        widget.pack(anchor="w", pady=(0, 14))
-        return widget
+    def text(self, parent, text=None, size=11, bold=False, muted=False, **kwargs):
+        return tk.Label(parent, text=text, bg=parent.cget("bg"),
+                        fg="#666666" if muted else "#171717",
+                        font=(self.family, size, "bold" if bold else "normal"),
+                        justify="left", anchor="w", **kwargs)
+
+    def button(self, parent, text, command, primary=False):
+        return tk.Button(parent, text=text, command=command,
+                         font=(self.family, 11, "bold"), padx=18, pady=10,
+                         bg="#171717" if primary else "#ffffff",
+                         fg="#ffffff" if primary else "#171717",
+                         activebackground="#333333" if primary else "#f2f2f2",
+                         activeforeground="#ffffff" if primary else "#171717",
+                         relief="flat", borderwidth=0, highlightthickness=1,
+                         highlightbackground="#171717" if primary else "#d4d4d4",
+                         cursor="hand2", takefocus=True)
+
+    def card(self, parent):
+        return tk.Frame(parent, bg="#ffffff", highlightbackground="#ebebeb",
+                        highlightthickness=1, padx=20, pady=16)
+
+    def header(self, subtitle):
+        row = tk.Frame(self.frame, bg="#fafafa")
+        row.pack(fill="x", pady=(0, 18))
+        self.text(row, "▲  THREAD GUIDE", size=13, bold=True).pack(side="left")
+        self.text(row, "P-PROJECT8", size=9, muted=True).pack(side="right")
+        self.text(self.frame, subtitle, size=23, bold=True).pack(anchor="w", pady=(0, 16))
 
     def show_notice(self):
         self.session.reset()
         self.clear()
-        self.label("P-PROJECT8 / THREAD GUIDE")
-        self.label("CPU 정보 사용 안내", style="Title.TLabel")
-        self.label(NOTICE)
-        self.auto_button = ttk.Button(self.frame, text="자동으로 읽기", command=lambda: self.show_calculator("auto"))
-        self.auto_button.pack(fill="x", pady=8)
-        self.manual_button = ttk.Button(self.frame, text="직접 입력하기", command=lambda: self.show_calculator("manual"))
-        self.manual_button.pack(fill="x", pady=8)
+        self.header("내 CPU에 맞는 스레드 찾기")
+        panel = self.card(self.frame)
+        panel.pack(fill="x", pady=(4, 20))
+        self.text(panel, "시작하기 전에", size=16, bold=True).pack(anchor="w", pady=(0, 12))
+        self.text(panel, "CPU 정보 사용 안내", size=11, bold=True).pack(anchor="w", pady=(0, 8))
+        self.text(panel, NOTICE, wraplength=750, muted=True).pack(fill="x")
+        actions = tk.Frame(panel, bg="#ffffff")
+        actions.pack(fill="x", pady=(22, 4))
+        self.auto_button = self.button(actions, "자동으로 읽기  →", lambda: self.show_calculator("auto"), True)
+        self.auto_button.pack(side="left", padx=(0, 12))
+        self.manual_button = self.button(actions, "직접 입력하기", lambda: self.show_calculator("manual"))
+        self.manual_button.pack(side="left")
+        self.text(self.frame, "기기 안에서 계산 · 외부 전송 없음 · 실제 측정 없음", size=10, muted=True).pack(anchor="w")
         self.auto_button.focus_set()
 
     def show_calculator(self, mode):
         hardware = self.session.choose(mode)
         self.clear()
-        self.label("스레드 추천", style="Title.TLabel")
+        self.header("스레드 추천")
         if mode == "auto" and not hardware["supported"]:
-            self.label("자동 탐지를 사용할 수 없습니다.")
-            self.label(hardware["reason"])
-            ttk.Button(self.frame, text="직접 입력하기", command=lambda: self.show_calculator("manual")).pack(fill="x", pady=8)
-            ttk.Button(self.frame, text="처음으로", command=self.show_notice).pack(fill="x", pady=8)
+            panel = self.card(self.frame)
+            panel.pack(fill="x")
+            self.text(panel, "자동 탐지를 사용할 수 없습니다.", size=16, bold=True).pack(anchor="w")
+            self.text(panel, hardware["reason"], wraplength=750, muted=True).pack(anchor="w", pady=14)
+            self.button(panel, "직접 입력하기", lambda: self.show_calculator("manual"), True).pack(anchor="w")
+            self.button(self.frame, "처음으로", self.show_notice).pack(anchor="w", pady=16)
             return
-        text = hardware["model"] if mode == "auto" else "사용자 입력 구성 · 실제 기기 정보는 읽지 않습니다."
-        if mode == "auto" and hardware.get('system') == 'Darwin':
-            text += " · Intel 경험식 적용 (Mac 성능 미검증)"
-        self.label(text)
+        cpu = self.card(self.frame)
+        cpu.pack(fill="x", pady=(0, 16))
+        heading = tk.Frame(cpu, bg="#ffffff")
+        heading.pack(fill="x")
+        self.text(heading, "01  CPU 정보", size=12, bold=True).pack(side="left")
+        self.text(heading, "자동 탐지" if mode == "auto" else "직접 입력", size=10, muted=True).pack(side="right")
+        model = hardware["model"] if mode == "auto" else "실제 기기 정보는 읽지 않습니다. CPU 구성을 입력하세요."
+        if mode == "auto" and hardware.get("system") == "Darwin":
+            model += " · Intel 경험식 적용 (Mac 성능 미검증)"
+        self.text(cpu, model, muted=True, wraplength=750).pack(anchor="w", pady=(6, 10))
+        row = tk.Frame(cpu, bg="#ffffff")
+        row.pack(fill="x")
         self.fields = {}
-        row = ttk.Frame(self.frame)
-        row.pack(fill="x", pady=(0, 14))
         for index, (key, title) in enumerate((("p", "물리 P코어"), ("e", "물리 E코어"), ("h", "추가 HT"))):
-            cell = ttk.Frame(row)
-            cell.grid(row=0, column=index, sticky="ew", padx=(0, 12))
-            row.columnconfigure(index, weight=1)
-            ttk.Label(cell, text=title).pack(anchor="w")
-            value = str(hardware[key]) if mode == "auto" else ""
-            variable = tk.StringVar(value=value)
-            entry = ttk.Entry(cell, textvariable=variable, width=12, font=(self.family, 12))
-            entry.pack(fill="x", pady=6)
+            row.columnconfigure(index, weight=1, uniform="counts")
+            cell = tk.Frame(row, bg="#ffffff")
+            cell.grid(row=0, column=index, sticky="ew", padx=(0, 12 if index < 2 else 0))
+            self.text(cell, title, size=10, muted=True).pack(anchor="w", pady=(0, 4))
+            variable = tk.StringVar(value=str(hardware[key]) if mode == "auto" else "")
+            entry = ttk.Entry(cell, textvariable=variable, width=8, font=(self.family, 13))
+            entry.pack(fill="x")
             if mode == "auto":
                 entry.configure(state="readonly")
             self.fields[key] = variable
-        self.label("추가 HT는 첫 스레드를 제외한 논리 CPU 수입니다. 0 이상 P코어 수 이하로 입력하세요.")
-        ttk.Label(self.frame, text="원하는 성능 비율 (50~100%)").pack(anchor="w")
+        self.text(cpu, "추가 HT: 첫 스레드를 제외한 논리 CPU 수 · 0 이상 P코어 수 이하", size=9, muted=True).pack(anchor="w", pady=(9, 0))
+        columns = tk.Frame(self.frame, bg="#fafafa")
+        columns.pack(fill="both", expand=True)
+        columns.columnconfigure(0, weight=4, uniform="panels")
+        columns.columnconfigure(1, weight=6, uniform="panels")
+        columns.rowconfigure(0, weight=1)
+        inputs = self.card(columns)
+        inputs.grid(row=0, column=0, sticky="nsew", padx=(0, 14))
+        results = self.card(columns)
+        results.grid(row=0, column=1, sticky="nsew")
+        self.text(inputs, "02  성능 비율 입력", size=12, bold=True).pack(anchor="w")
+        self.text(inputs, "최고 성능 대비 원하는 비율", size=10, muted=True).pack(anchor="w", pady=(16, 8))
         self.q = tk.StringVar(value="90")
-        ttk.Entry(self.frame, textvariable=self.q, width=12, font=(self.family, 12)).pack(anchor="w", pady=8)
-        self.calculate_button = ttk.Button(self.frame, text="추천 계산", command=self.calculate)
-        self.calculate_button.pack(anchor="w", pady=4)
+        qrow = tk.Frame(inputs, bg="#ffffff")
+        qrow.pack(fill="x")
+        self.q_entry = ttk.Entry(qrow, textvariable=self.q, width=7, font=(self.family, 19))
+        self.q_entry.pack(side="left")
+        self.q_entry.bind("<Return>", lambda event: self.calculate())
+        self.q_entry.bind("<KP_Enter>", lambda event: self.calculate())
+        self.text(qrow, "%", size=16, muted=True).pack(side="left", padx=8)
+        self.text(inputs, "50~100% 범위로 입력하세요.", size=9, muted=True).pack(anchor="w", pady=(7, 14))
+        self.calculate_button = self.button(inputs, "추천 계산  →", self.calculate, True)
+        self.calculate_button.pack(fill="x")
+        self.text(results, "03  추천 결과", size=12, bold=True).pack(anchor="w")
         self.answer = tk.StringVar()
         self.detail = tk.StringVar()
-        ttk.Label(self.frame, textvariable=self.answer, style="Result.TLabel").pack(anchor="w", pady=8)
-        ttk.Label(self.frame, textvariable=self.detail, wraplength=550, justify="left").pack(anchor="w")
-        self.label("입력 512 / 출력 128의 경험식입니다. 다른 CPU는 추정값이며, 실제 성능과 목표 비율 이상을 보장하지 않습니다.")
-        ttk.Button(self.frame, text="처음으로 / 입력 방식 변경", command=self.show_notice).pack(anchor="w", pady=8)
+        self.text(results, textvariable=self.answer, size=34, bold=True).pack(anchor="w", pady=(8, 6))
+        self.text(results, textvariable=self.detail, size=10, wraplength=420).pack(anchor="w")
+        footer = tk.Frame(self.frame, bg="#fafafa")
+        footer.pack(fill="x", pady=(14, 0))
+        self.text(footer, "입력 512 / 출력 128의 경험식입니다. 다른 CPU는 추정값이며 실제 성능과 목표 이상을 보장하지 않습니다.", size=9, muted=True, wraplength=800).pack(anchor="w")
+        self.button(footer, "← 입력 방식 변경", self.show_notice).pack(anchor="w", pady=(8, 0))
         if mode == "auto":
             self.calculate()
+        else:
+            self.answer.set("—")
+            self.detail.set("CPU 구성과 성능 비율을 입력한 뒤 계산하세요.")
 
     def calculate(self):
         self.answer.set("")
@@ -149,9 +205,9 @@ class DesktopApp:
             self.answer.set(f"{result['threads']}스레드")
             c = result["configuration"]
             source = "자동 탐지한 구성" if result["input_source"] == "auto" else "직접 입력한 구성 (실장비 검증 안 함)"
-            self.detail.set(f"{source}\nP {c['p']} + E {c['e']} + 추가 HT {c['h']}\n"
-                            f"입력 {result['requested_percent']:g}% / 예상 {result['estimated_percent']:.1f}%\n"
-                            f"반올림 전 {result['continuous']:.2f}스레드\n" +
+            self.detail.set(f"P코어 {c['p']} + E코어 {c['e']} + 추가 HT {c['h']}\n\n"
+                            f"입력 비율   {result['requested_percent']:g}%     예상 비율   {result['estimated_percent']:.1f}%\n"
+                            f"반올림 전   {result['continuous']:.2f}스레드 · {source}\n\n" +
                             ("반올림으로 예상 비율이 입력 비율보다 낮습니다." if result["below_target"] else "근사식 기반 예상값입니다."))
         except ValueError as exc:
             self.detail.set(str(exc))
