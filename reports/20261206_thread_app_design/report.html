@@ -1,0 +1,1058 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>최적 스레드 앱 설계 (근사식 기반)</title>
+<style>
+  :root {
+    /* 색: 주제에 맞춰 교체(4~6개). 중립색도 accent 쪽으로 살짝 편향 */
+    --ground: #ECEEF0;
+    --surface: #FBFCFD;
+    --ink: #1A2530;
+    --muted: #5C6A75;
+    --faint: #6E7D87;          /* WCAG AA: --surface 위 작은 텍스트 ~4.6:1 */
+    --line: #D6DBDF;
+    --accent: #1F6F8B;
+    --accent-deep: #14495C;
+    --panel: #101B24;
+    /* 상태 배지: accent 와 분리된 시맨틱 색(싱크 목적일 때) */
+    --ok: #2E7D5B;
+    --reduce: #8C6817;         /* 어둡게: 흰 텍스트 대비 AA */
+    --defer: #4E6A99;
+    --diverge: #B4552F;
+    /* 타입: CDN 금지(CSP·폰트 fallback). 시스템 스택 + 강한 스케일·트래킹 */
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --measure: 68ch;
+    --side-w: 268px;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--ground); color: var(--ink);
+    font-family: var(--sans); font-size: 17px; line-height: 1.65;
+    -webkit-font-smoothing: antialiased;
+  }
+  ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+
+  /* 본문 건너뛰기(스킵 링크) */
+  .skip { position: absolute; left: 8px; top: -60px; z-index: 100; background: var(--ink); color: #fff; padding: 8px 14px; border-radius: 8px; transition: top .15s; text-decoration: none; }
+  .skip:focus { top: 8px; }
+
+  /* ── 좌측 사이드바(고정) ── */
+  .sidebar {
+    position: fixed; top: 0; left: 0; bottom: 0; width: var(--side-w);
+    background: var(--surface); border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; z-index: 40;
+    transition: transform .24s ease;
+  }
+  .side-head { padding: 22px 22px 14px; border-bottom: 1px solid var(--line); }
+  .brand {
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.14em;
+    text-transform: uppercase; color: var(--accent); font-weight: 600;
+  }
+  .side-head .doc-title { font-size: 17px; font-weight: 750; margin: 8px 0 6px; line-height: 1.25; overflow-wrap: anywhere; }
+  .side-head .stamp { font-family: var(--mono); font-size: 11px; color: var(--faint); line-height: 1.5; }
+
+  .chapnav { flex: 1; overflow-y: auto; padding: 10px 12px 20px; }
+  .nav-item { margin-bottom: 2px; }
+  .nav-ch {
+    display: block; width: 100%; text-align: left; cursor: pointer;
+    font-size: 14px; font-weight: 600; color: var(--muted);
+    background: transparent; border: 1px solid transparent; border-radius: 8px;
+    padding: 9px 12px; transition: background .16s, color .16s; overflow-wrap: anywhere;
+  }
+  .nav-ch:hover { color: var(--ink); background: color-mix(in srgb, var(--accent) 7%, transparent); }
+  .nav-item.on .nav-ch { color: #fff; background: var(--ink); border-color: var(--ink); }
+  .nav-subs { display: none; margin: 2px 0 6px; padding-left: 8px; }
+  .nav-item.on .nav-subs { display: block; }
+  .nav-sub {
+    display: block; font-size: 12.5px; color: var(--faint); text-decoration: none;
+    padding: 5px 12px; border-left: 2px solid var(--line); margin-left: 6px;
+    line-height: 1.35; overflow-wrap: anywhere;
+  }
+  .nav-sub:hover { color: var(--ink); border-left-color: var(--accent); }
+  .nav-sub.cur { color: var(--accent-deep); border-left-color: var(--accent); font-weight: 600; }
+
+  .side-foot { padding: 12px 22px; border-top: 1px solid var(--line); }
+  .side-foot .track { height: 3px; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .side-foot .bar { height: 100%; width: 0; background: var(--accent); transition: width .3s ease; }
+  .side-foot .count { font-family: var(--mono); font-size: 11px; color: var(--faint); margin-top: 7px; }
+
+  /* ── 모바일 토글 ── */
+  .nav-toggle {
+    position: fixed; top: 14px; left: 14px; z-index: 50; display: none;
+    font-family: var(--mono); font-size: 13px; cursor: pointer;
+    background: var(--ink); color: #fff; border: none; border-radius: 8px; padding: 9px 13px;
+  }
+  body.drawer-open .nav-toggle { display: none; }   /* 서랍 열리면 헤더와 겹치지 않게 */
+  .scrim { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.32); z-index: 39; }
+
+  /* ── 본문: 한 번에 한 챕터 ── */
+  main { margin-left: var(--side-w); }
+  .wrap { max-width: 960px; margin: 0 auto; padding: 0 40px; }
+  .chapter { display: none; padding: 60px 0 48px; animation: fade .3s ease both; }
+  .chapter.active { display: block; }
+  .chapter:focus { outline: none; }
+  @keyframes fade { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+
+  .ch-eyebrow {
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.16em;
+    text-transform: uppercase; color: var(--accent); font-weight: 600;
+  }
+  h1 { font-size: clamp(30px, 5.5vw, 50px); line-height: 1.05; letter-spacing: -0.025em; font-weight: 800; margin: 12px 0 20px; text-wrap: balance; }
+  h2 { font-size: clamp(22px, 3.6vw, 29px); line-height: 1.16; letter-spacing: -0.02em; font-weight: 750; margin: 44px 0 12px; text-wrap: balance; scroll-margin-top: 24px; }
+  h3 { font-size: 18px; font-weight: 700; margin: 30px 0 8px; }
+  p { margin: 0 0 18px; max-width: var(--measure); }
+  .lead { font-size: 19px; }
+  .muted { color: var(--muted); }
+  code {
+    font-family: var(--mono); font-size: 0.86em;
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--accent-deep); padding: 0.1em 0.38em; border-radius: 3px;
+  }
+  pre {
+    background: var(--panel); color: #C7D4DC; font-family: var(--mono);
+    font-size: 13px; line-height: 1.6; padding: 18px 20px; border-radius: 10px;
+    overflow-x: auto; margin: 22px 0;
+  }
+
+  /* ── 배지: 상태(싱크)·리스크·확신도 ── */
+  .badge { display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 600; letter-spacing: 0.04em; padding: 2px 9px; border-radius: 20px; color: #fff; vertical-align: middle; }
+  .badge.plan { background: var(--ok); }
+  .badge.reduce { background: var(--reduce); }
+  .badge.defer { background: var(--defer); }
+  .badge.diverge { background: var(--diverge); }
+  .badge.risk-high { background: var(--diverge); }
+  .badge.risk-med { background: var(--reduce); }
+  .badge.risk-low { background: var(--defer); }
+  /* 확신도(테두리형): 확인됨·추정·미검증 */
+  .badge.conf { color: var(--muted); background: transparent; border: 1px solid var(--line); }
+  .badge.confirmed { color: var(--ok); background: transparent; border: 1px solid var(--ok); }
+  .badge.estimated { color: var(--reduce); background: transparent; border: 1px solid var(--reduce); }
+  .badge.unverified { color: var(--faint); background: transparent; border: 1px solid var(--line); }
+
+  /* ── 결정자·의사결정: BLUF/요청 콜아웃 ── */
+  .callout { border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 10px 10px 0; padding: 15px 18px; margin: 22px 0; }
+  .callout .k { font-family: var(--mono); font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); font-weight: 700; }
+  .callout p { margin: 6px 0 0; }
+  .callout.ask { border-left-color: var(--diverge); }
+  .callout.ask .k { color: var(--diverge); }
+
+  /* ── 데이터 무생략: 전량 스크롤 컨테이너(접지 않고 전량 보존) ── */
+  .dataset { border: 1px solid var(--line); border-radius: 10px; margin: 22px 0; background: var(--surface); overflow: hidden; }
+  .dataset > .cap { padding: 12px 16px; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .dataset > .cap b { font-weight: 680; }
+  .dataset > .body { max-height: 460px; overflow: auto; }
+  .dataset > .body:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .dataset table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  .dataset th, .dataset td { text-align: left; padding: 9px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .dataset th { position: sticky; top: 0; background: var(--surface); font-family: var(--mono); font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+
+  /* ── 결정 저널·결정 요청(대안/담당/기한 표) ── */
+  .journal, .decisions { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 22px 0; }
+  .journal table, .decisions table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  .journal th, .journal td, .decisions th, .decisions td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .journal th, .decisions th { font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); background: rgba(0,0,0,0.02); }
+  .journal tr:last-child td, .decisions tr:last-child td { border-bottom: none; }
+  .journal .chosen { background: color-mix(in srgb, var(--ok) 8%, transparent); }
+  .journal .chosen td:first-child { font-weight: 680; }
+
+  /* ── 외부 독자: 용어 사전 ── */
+  .glossary { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 22px 0; background: var(--surface); }
+  .glossary dl { margin: 0; }
+  .glossary dt { font-weight: 680; padding: 12px 16px 2px; }
+  .glossary dd { margin: 0; padding: 0 16px 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+  .glossary dd:last-child { border-bottom: none; }
+
+  /* ── 챕터 하단: 이전/다음 ── */
+  .ch-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 52px; padding-top: 24px; border-top: 1px solid var(--line); }
+  .ch-foot button { font-family: var(--mono); font-size: 13px; background: var(--surface); border: 1px solid var(--line); color: var(--ink); padding: 11px 18px; border-radius: 9px; cursor: pointer; transition: border-color .16s; }
+  .ch-foot button:hover:not(:disabled) { border-color: var(--accent); }
+  .ch-foot button:disabled { opacity: 0.35; cursor: default; }
+  .ch-foot .next { margin-left: auto; }
+
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+
+  /* ── 발표 모드: 사이드바를 숨기고 한 챕터를 전체 화면으로 ── */
+  .present-btn { width: 100%; margin-top: 10px; font-family: var(--mono); font-size: 12px; cursor: pointer; background: var(--ink); color: #fff; border: none; border-radius: 8px; padding: 9px 12px; }
+  .present-btn:hover { background: var(--accent-deep); }
+  body.present .sidebar, body.present .nav-toggle { display: none; }
+  body.present main { margin-left: 0; }
+  /* 방 안 가독성: 타입을 실제로 키운다(단순 레이아웃 변경이 아니라) */
+  body.present { font-size: clamp(18px, 2.1vw, 26px); }
+  body.present .wrap { max-width: min(1500px, 92vw); padding: 0 clamp(24px, 5vw, 96px); }
+  body.present .chapter { padding: 7vh 0 14vh; }
+  body.present h1 { font-size: clamp(38px, 6vw, 68px); }
+  body.present h2 { font-size: clamp(28px, 4vw, 44px); }
+  body.present h3 { font-size: clamp(20px, 2.4vw, 28px); }
+  body.present .lead { font-size: clamp(20px, 2.6vw, 30px); }
+  body.present .ch-eyebrow { font-size: clamp(13px, 1.4vw, 17px); }
+  body.present code, body.present pre { font-size: clamp(14px, 1.5vw, 19px); }
+  body.present .dataset table, body.present .journal table, body.present .decisions table { font-size: clamp(15px, 1.7vw, 20px); }
+  body.present .dataset > .body { max-height: 46vh; }   /* 슬라이드를 압도하지 않게, 전량은 그대로 스크롤 접근 */
+  body.present .badge { font-size: clamp(12px, 1.2vw, 16px); }
+  body.present .ch-foot { display: none; }
+
+  .pbar { display: none; }
+  body.present .pbar {
+    display: flex; gap: 12px; align-items: center;
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    background: var(--ink);   /* color-mix 미지원 브라우저 fallback(흰 텍스트 가시성 보장) */
+    background: color-mix(in srgb, var(--ink) 92%, transparent);
+    padding: 8px 12px 8px 18px; border-radius: 999px; z-index: 60;
+    font-family: var(--mono); font-size: 12px; box-shadow: 0 6px 24px rgba(0,0,0,0.22);
+  }
+  .pbar button { background: transparent; border: 1px solid rgba(255,255,255,0.32); color: #fff; border-radius: 999px; padding: 7px 14px; cursor: pointer; }
+  .pbar button:hover { border-color: #fff; }
+  .pbar .p-count { opacity: 0.85; min-width: 52px; text-align: center; }
+  .pbar .p-track { width: 92px; height: 4px; background: rgba(255,255,255,0.25); border-radius: 4px; overflow: hidden; }
+  .pbar .p-track .p-bar { height: 100%; width: 0; background: #fff; transition: width .3s ease; }
+
+  /* 발표 중 화면 블랙아웃(B) / 화이트아웃(W) */
+  .blackout { position: fixed; inset: 0; background: #000; z-index: 200; display: none; }
+  .blackout.on { display: block; }
+  .blackout.white { background: #fff; }
+
+  @media (max-width: 900px) {
+    .sidebar { transform: translateX(-100%); box-shadow: 0 0 40px rgba(0,0,0,0.18); }
+    .sidebar.open { transform: none; }
+    .sidebar.open ~ .scrim { display: block; }
+    .nav-toggle { display: block; }
+    main { margin-left: 0; }
+    .wrap { padding: 0 22px; }
+    .chapter { padding: 72px 0 44px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    * { animation: none !important; transition: none !important; }
+    html { scroll-behavior: auto; }
+  }
+  /* 인쇄·PDF: 모든 챕터를 편다(무생략). 한 챕터만 인쇄되던 문제 방지 */
+  @media print {
+    .sidebar, .nav-toggle, .scrim, .pbar, .present-btn, .ch-foot, .blackout, .skip { display: none !important; }
+    main { margin-left: 0 !important; }
+    .wrap { max-width: none; padding: 0; }
+    .chapter { display: block !important; padding: 0 0 20px; }
+    .chapter + .chapter { page-break-before: always; }
+    .dataset > .body { max-height: none !important; overflow: visible !important; }  /* 데이터 전량 인쇄 */
+    .dataset th, .dataset td { white-space: normal; }
+    body { background: #fff; font-size: 11pt; }
+    a { color: inherit; text-decoration: underline; }
+  }
+/* charts.js 와 짝인 차트, 지표 타일 스타일. 20261031_mac_m4_pilot/report.html 에서 떼어 냄. 색 토큰(--surface 등)은 scaffold.html 의 :root 를 쓴다 */
+  .kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 22px 0; }
+  .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .tile .l { font-size: 12.5px; color: var(--muted); line-height: 1.3; }
+  .tile .v { font-size: 30px; font-weight: 680; letter-spacing: -0.02em; margin: 4px 0 2px; line-height: 1.1; }
+  .tile .v small { font-size: 14px; font-weight: 500; color: var(--muted); margin-left: 3px; }
+  .tile .d { font-size: 12.5px; color: var(--faint); }
+  .fig { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px 12px; margin: 22px 0; }
+  .fig .cap { font-size: 15px; font-weight: 660; margin-bottom: 2px; }
+  .fig .sub { font-size: 13px; color: var(--muted); margin-bottom: 10px; }
+  .fig svg { width: 100%; height: auto; display: block; font-family: var(--sans); }
+  .fig .foot { font-size: 12px; color: var(--faint); margin-top: 8px; line-height: 1.5; }
+  .fig-row { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .fig-row .fig { margin: 22px 0 0; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); margin-top: 6px; }
+  .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .viz-tip { display: none; position: fixed; z-index: 90; background: var(--panel); color: #fff; font-size: 12.5px; line-height: 1.5; padding: 8px 11px; border-radius: 8px; pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,0.22); max-width: 260px; }
+  .viz-tip .m { color: #B8C4CC; }
+  .viz-tip i { display: inline-block; width: 12px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  .viz-tip b { font-weight: 700; }
+  @media (max-width: 700px) { .fig-row { grid-template-columns: 1fr; } }
+
+  details.tbl { margin: 8px 0 22px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+  details.tbl > summary { cursor: pointer; padding: 10px 16px; font-size: 14px; color: var(--muted); }
+  details.tbl > div { overflow-x: auto; padding: 0 8px 8px; }
+  details.tbl table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  details.tbl th, details.tbl td { text-align: left; padding: 7px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  details.tbl th { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+  .dataset td, .dataset th { font-variant-numeric: tabular-nums; }
+  ul#warns { max-width: var(--measure); margin: 0 0 18px; padding-left: 22px; }
+  ul#warns li { margin-bottom: 4px; }
+</style>
+
+<a class="skip" href="#chapters">본문으로 건너뛰기</a>
+<button class="nav-toggle" id="nav-toggle" aria-label="목차 열기" aria-controls="sidebar" aria-expanded="false">☰ 목차</button>
+
+<aside class="sidebar" id="sidebar" aria-label="문서 목차">
+  <div class="side-head">
+    <div class="brand">p-project8 설계 보고서</div>
+    <div class="doc-title">최적 스레드 앱 설계</div>
+    <div class="stamp">근사식 기반, 작성 2026-12-06</div>
+  </div>
+  <nav class="chapnav" id="chapnav" aria-label="챕터"></nav>
+  <div class="side-foot">
+    <div class="track"><div class="bar" id="bar"></div></div>
+    <div class="count" id="count"></div>
+    <button class="present-btn" id="present-btn">발표 모드 (P)</button>
+  </div>
+</aside>
+<div class="scrim" id="scrim"></div>
+
+<main>
+  <div class="wrap" id="chapters" tabindex="-1">
+
+    <section class="chapter active" data-title="요약">
+      <p class="ch-eyebrow">챕터 1</p>
+      <h1>코어 수와 원하는 성능 비율로 스레드 수를 정한다</h1>
+      <p class="lead">최종 앱은 측정을 하지 않는다. 노트북의 코어 구성을 읽고, 사용자가 고른 성능 비율에 맞는 가장 적은 스레드 수를 근사식으로 계산한다. 이 보고서는 그 계산 규칙과 화면 구성을 정한다.</p>
+      <div class="kpi">
+        <div class="tile"><div class="l">우리 노트북, 90%</div><div class="v"><span data-v="o90.int" data-d="0">10</span><small>스레드</small></div><div class="d">연속값 <span data-v="o90.n" data-d="2">10.24</span>를 반올림</div></div>
+        <div class="tile"><div class="l">우리 노트북, 80%</div><div class="v"><span data-v="o80.int" data-d="0">7</span><small>스레드</small></div><div class="d">경계 <span data-v="o80.n" data-d="2">6.90</span></div></div>
+        <div class="tile"><div class="l">입력</div><div class="v">3<small>개</small></div><div class="d">P코어, E코어, 하이퍼스레드</div></div>
+        <div class="tile"><div class="l">측정</div><div class="v">0<small>회</small></div><div class="d">계산만 한다</div></div>
+      </div>
+      <h2>앱의 네 단계</h2>
+      <div class="journal">
+        <table>
+          <thead><tr><th>단계</th><th>하는 일</th><th>결과</th></tr></thead>
+          <tbody>
+            <tr><td>1. 하드웨어 읽기</td><td>운영체제에서 P코어 수, E코어 수, 하이퍼스레드 짝 수를 읽는다</td><td>P, E, H</td></tr>
+            <tr><td>2. 비율 입력</td><td>사용자가 최고 성능 대비 원하는 비율을 고른다</td><td>q (예: 90%)</td></tr>
+            <tr><td>3. 계산</td><td>근사식으로 q에 닿는 스레드 수를 푼다</td><td>연속값 n*, 반올림한 정수 답</td></tr>
+            <tr><td>4. 화면 표시</td><td>추천 스레드 수, 코어 구성, 예상 성능 비율을 보여 준다</td><td>추천 결과</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout">
+        <span class="k">알아 둘 점</span>
+        <p>계산식의 계수는 #94에서 이 노트북 한 대로 뽑았다. 다른 노트북의 답은 추정이다. 우리 노트북에서 q = 90%면 앱의 답은 10으로, 팀이 측정으로 고른 답과 같다. 반올림을 쓴 이유는 <a href="#ch-4">3단계</a>에 적었다.</p>
+      </div>
+    </section>
+
+    <section class="chapter" data-title="1단계: 하드웨어 읽기">
+      <p class="ch-eyebrow">챕터 2</p>
+      <h1>코어 구성을 운영체제에서 읽는다</h1>
+      <p class="lead">앱에 필요한 값은 세 개다. P코어 수 P, E코어 수 E, 하이퍼스레드 짝 수 H다. H는 하이퍼스레드가 있는 P코어 수와 같다.</p>
+      <h2>리눅스에서 읽는 곳</h2>
+      <div class="dataset">
+        <div class="cap"><b>읽을 파일</b> 인텔 하이브리드 CPU 기준</div>
+        <div class="body" tabindex="0" role="region" aria-label="리눅스에서 읽을 파일">
+          <table>
+            <thead><tr><th>값</th><th>읽는 곳</th><th>계산</th></tr></thead>
+            <tbody>
+              <tr><td>P코어 논리 CPU</td><td><code>/sys/devices/cpu_core/cpus</code></td><td>목록을 펼친다 (예: 0-7)</td></tr>
+              <tr><td>E코어 논리 CPU</td><td><code>/sys/devices/cpu_atom/cpus</code></td><td>E = 목록 길이 (예: 8-15면 8)</td></tr>
+              <tr><td>하이퍼스레드 짝</td><td><code>/sys/devices/system/cpu/cpuN/topology/thread_siblings_list</code></td><td>P코어 논리 CPU를 짝으로 묶는다. 짝의 수가 P, 둘씩 묶인 짝의 수가 H</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p><b>우리 노트북.</b> #94 본문에 적힌 배치는 CPU 0~7이 P코어 4개의 하이퍼스레드 짝(0과 1, 2와 3, …)이고, 8~15가 E코어 8개다. 그러면 P = 4, E = 8, H = 4가 나와야 한다.</p>
+      <h2>예외 처리</h2>
+      <ul>
+        <li><code>cpu_atom</code>이 없으면 하이브리드 CPU가 아니다. 모든 코어를 P로 보고 E = 0으로 둔다.</li>
+        <li>짝이 없는 P코어(하이퍼스레드 없음)는 H에 세지 않는다.</li>
+        <li>값을 읽지 못하면 사용자가 직접 입력하게 한다.</li>
+      </ul>
+      <h2>다른 운영체제</h2>
+      <p>윈도우는 <code>GetLogicalProcessorInformationEx</code>가 코어마다 효율 등급(EfficiencyClass)과 논리 CPU 수를 준다. 높은 등급을 P코어, 낮은 등급을 E코어로 센다. 이 경로는 아직 확인하지 않았다.</p>
+      <div class="callout ask">
+        <span class="k">확인할 것</span>
+        <p>위 파일 경로는 설계안이다. 앱을 만들 때 측정 노트북에서 실제로 P = 4, E = 8, H = 4가 나오는지 먼저 확인한다.</p>
+      </div>
+    </section>
+
+    <section class="chapter" data-title="2단계: 비율 입력">
+      <p class="ch-eyebrow">챕터 3</p>
+      <h1>원하는 성능 비율 q를 받는다</h1>
+      <p class="lead">q는 "모든 스레드를 쓸 때 속도의 몇 %면 충분한가"다. 속도는 입력 512토큰, 출력 128토큰 요청 하나를 처리하는 시간으로 본다.</p>
+      <ul>
+        <li>입력 범위는 50~100%로 둔다. 기본값은 90%다. 팀 위키 "최적 스레드 수"의 보조 기준과 같다.</li>
+        <li>100%를 고르면 답은 전체 스레드 수다.</li>
+        <li>q가 낮으면 P코어 몇 개로도 닿는다. 답이 1보다 작으면 1로 둔다.</li>
+      </ul>
+      <h2>q를 바꾸면 답이 바뀐다</h2>
+      <div class="fig"><div class="cap">우리 노트북의 q별 답</div><div class="sub">P = 4, E = 8, H = 4</div><div id="c-q"></div>
+        <div class="foot">연속값은 근사식의 경계, 정수 답은 그 값을 반올림한 것이다.</div></div>
+      <details class="tbl"><summary>q별 답 표 보기</summary><div id="t-q"></div></details>
+      <p><b>읽는 법.</b> 50~70%에서는 P코어 4개 안에서 답이 나온다. 75%부터 E코어가 들어가고, 100%에서 16이 된다. 70%에서 75%로 넘어갈 때 연속값이 <span data-v="ours.4.n" data-d="2">3.96</span>에서 <span data-v="ours.5.n" data-d="2">5.31</span>로 크게 뛴다. E코어 하나가 보태는 몫이 P코어보다 훨씬 작기 때문이다.</p>
+    </section>
+
+    <section class="chapter" data-title="3단계: 계산">
+      <p class="ch-eyebrow">챕터 4</p>
+      <h1>구간마다 같은 이차방정식을 푼다</h1>
+      <p class="lead">스레드는 P코어, E코어, 하이퍼스레드 짝 순서로 채운다. 이 순서는 #94에서 확인한 운영체제의 배치와 같다. 한 구간 안에서는 스레드 하나가 보태는 속도비가 일정하다고 본다.</p>
+      <h2>계수</h2>
+      <div class="dataset">
+        <div class="cap"><b>근사식 보고서의 계수</b> #94 결과에서 뽑음</div>
+        <div class="body" tabindex="0" role="region" aria-label="계수">
+          <table>
+            <thead><tr><th>코어</th><th>Prefill</th><th>Decode</th></tr></thead>
+            <tbody>
+              <tr><td>P코어 (2번째부터)</td><td>a = <span data-v="coef.a" data-d="6">0.836136</span></td><td>d = <span data-v="coef.d" data-d="6">0.684211</span></td></tr>
+              <tr><td>E코어</td><td>b = <span data-v="coef.b" data-d="6">0.233687</span></td><td>f = <span data-v="coef.f" data-d="6">0.052162</span></td></tr>
+              <tr><td>하이퍼스레드 짝</td><td>c = <span data-v="coef.c" data-d="6">0.052642</span></td><td>g = <span data-v="coef.g" data-d="6">0.057331</span></td></tr>
+              <tr><td>1스레드 요청 시간 몫</td><td>α = <span data-v="coef.alpha" data-d="4">0.6301</span></td><td>β = <span data-v="coef.beta" data-d="4">0.3699</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <h2>구간 정의</h2>
+      <p>구간 안에서 x는 그 구간에 넣은 스레드 수다. 속도비는 Sp = Kp + u·x, Sd = Kd + v·x로 쓴다.</p>
+      <div class="dataset">
+        <div class="cap"><b>구간별 값</b></div>
+        <div class="body" tabindex="0" role="region" aria-label="구간별 값">
+          <table>
+            <thead><tr><th>구간</th><th>스레드 n</th><th>Kp</th><th>Kd</th><th>u</th><th>v</th></tr></thead>
+            <tbody>
+              <tr><td>P코어</td><td>1 + x (x는 0~P−1)</td><td>1</td><td>1</td><td>a</td><td>d</td></tr>
+              <tr><td>E코어</td><td>P + x (x는 0~E)</td><td>1 + a(P − 1)</td><td>1 + d(P − 1)</td><td>b</td><td>f</td></tr>
+              <tr><td>하이퍼스레드</td><td>P + E + x (x는 0~H)</td><td>1 + a(P − 1) + bE</td><td>1 + d(P − 1) + fE</td><td>c</td><td>g</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <h2>계산 순서</h2>
+      <pre>1. 시간(n) = α ÷ Sp(n) + β ÷ Sd(n)
+2. 목표 시간 Tt = 시간(P + E + H) ÷ q
+3. 시간(1) ≤ Tt 이면 답은 1
+4. 앞 구간부터, 구간 끝의 시간 ≤ Tt 인 첫 구간에서
+     A = Tt·u·v
+     B = Tt·(Kp·v + Kd·u) − α·v − β·u
+     C = Tt·Kp·Kd − α·Kd − β·Kp
+     x = (−B + √(B² − 4AC)) ÷ 2A
+     n* = 구간 시작 + x
+5. 정수 답 = n*을 반올림한 값 (1 이상, 전체 스레드 수 이하)</pre>
+      <h2>올림이 아니라 반올림인 이유</h2>
+      <p>근사식은 측정값과 2~3% 차이가 난다. 그래서 연속값이 정수에 가까우면 어느 쪽이 맞는지 근사식만으로 가를 수 없다. 우리 노트북 90%가 그 예다. 연속값은 <span data-v="o90.n" data-d="2">10.24</span>이고, 측정으로는 10스레드가 이미 <span data-v="meas.rel10" data-d="1">91.0</span>%였다. 올림을 쓰면 11이 되어 측정 결과보다 스레드를 하나 더 쓴다. 반올림을 쓰면 10이 되어 팀 결론과 같다.</p>
+      <p>세 구간 모두 같은 식이다. 구간마다 Kp, Kd, u, v만 바꿔 넣으면 된다. 근사식 보고서의 식은 이 가운데 E코어 구간이다.</p>
+    </section>
+
+    <section class="chapter" data-title="4단계: 화면 표시">
+      <p class="ch-eyebrow">챕터 5</p>
+      <h1>숫자 하나와 그 근거를 함께 보여 준다</h1>
+      <p class="lead">추천 스레드 수만 보여 주면 왜 그 값인지 알 수 없다. 화면에는 아래 다섯 가지를 둔다.</p>
+      <div class="dataset">
+        <div class="cap"><b>화면 항목</b> 우리 노트북, q = 90% 예시</div>
+        <div class="body" tabindex="0" role="region" aria-label="화면 항목">
+          <table>
+            <thead><tr><th>항목</th><th>예시</th></tr></thead>
+            <tbody>
+              <tr><td>감지한 코어 구성</td><td>P코어 4, E코어 8, 하이퍼스레드 4 (논리 CPU 16)</td></tr>
+              <tr><td>고른 비율</td><td>90%</td></tr>
+              <tr><td>추천 스레드 수</td><td><b><span data-v="o90.int" data-d="0">10</span></b></td></tr>
+              <tr><td>추천 구성</td><td id="o90-cfg">P코어 4 + E코어 6</td></tr>
+              <tr><td>예상 성능</td><td>전체 스레드 대비 <span data-v="o90.rel_int" data-d="1">89.3</span>% (근사식 추정)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <ul>
+        <li>예상 성능 옆에 "측정값이 아니라 추정"이라고 적는다.</li>
+        <li>반올림 때문에 예상 성능이 q보다 조금 낮게 나올 수 있다. 이때 "근사식 오차 안에서 q에 닿는 값"이라고 함께 적는다.</li>
+        <li>llama.cpp에 넘길 옵션 예시(<code>-t 10</code>)를 함께 보여 주면 바로 쓸 수 있다.</li>
+      </ul>
+    </section>
+
+    <section class="chapter" data-title="계산 예시">
+      <p class="ch-eyebrow">챕터 6</p>
+      <h1>다른 노트북에 넣으면</h1>
+      <p class="lead">계수를 그대로 두고 코어 수만 바꿨다. 측정하지 않은 추정값이다.</p>
+      <div class="fig"><div class="cap">CPU별 추천 스레드 (q = 90%)</div><div class="sub">반올림 답</div><div id="c-cpu"></div>
+        <div class="foot">우리 노트북은 주황색이다.</div></div>
+      <details class="tbl"><summary>CPU별 계산 표 보기</summary><div id="t-cpu"></div></details>
+      <h2>직접 넣어 보기</h2>
+      <p>아래 값은 3단계 계산 순서를 그대로 옮긴 것이다. 앱 구현의 결과와 비교하는 기준으로 쓸 수 있다.</p>
+      <div class="dataset">
+        <div class="cap"><b>계산기</b></div>
+        <div class="body" style="padding:12px">
+          <label>P <input id="in-p" type="number" min="1" max="64" value="4" style="width:4em"></label>
+          <label>E <input id="in-e" type="number" min="0" max="64" value="8" style="width:4em"></label>
+          <label>H <input id="in-h" type="number" min="0" max="64" value="4" style="width:4em"></label>
+          <label>q % <input id="in-q" type="number" min="50" max="100" value="90" style="width:4em"></label>
+          <p id="out" style="margin-top:10px"></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="chapter" data-title="한계">
+      <p class="ch-eyebrow">챕터 7</p>
+      <h1>앱의 답을 믿을 수 있는 범위</h1>
+      <h2>반올림의 대가</h2>
+      <p>q = 90%에서 앱의 답은 <span data-v="o90.int" data-d="0">10</span>으로 팀 결론과 같다. 측정으로는 10스레드가 <span data-v="meas.rel10" data-d="1">91.0</span>%다. 그런데 근사식은 10스레드를 <span data-v="o90.rel_int" data-d="1">89.3</span>%로 본다. 반올림하면 근사식 기준으로는 답이 q에 조금 못 미칠 수 있다. q를 반드시 넘겨야 하는 용도라면 올림을 써야 한다. 그때 우리 노트북 90%의 답은 11이다.</p>
+      <h2>근사식 자체의 한계</h2>
+      <ul>
+        <li>계수는 노트북 한 대(i7-1260P), 모델 하나(Llama 3.2 3B Q4_K_M), 입력 512 : 출력 128에서 뽑았다.</li>
+        <li>터보를 끄고 클럭을 고정한 조건이다. 사용자 노트북의 기본 설정과 다르다.</li>
+        <li>측정 오차는 Prefill 3.6%, Decode 2.2% 이내였다. 14스레드 Prefill만 10.7% 높게 봤다.</li>
+        <li>세대가 다른 CPU에서는 E코어가 보태는 몫이 다를 수 있다.</li>
+        <li>팀 검토 전인 제안식이다.</li>
+      </ul>
+      <h2>앱이 하지 않는 것</h2>
+      <ul>
+        <li>측정하지 않는다. 그래서 사용자 노트북에서 답을 확인할 수 없다.</li>
+        <li>Prefill과 Decode를 따로 추천하지 않는다. 요청 하나의 시간만 본다.</li>
+      </ul>
+    </section>
+
+    <section class="chapter" data-title="데이터와 출처">
+      <p class="ch-eyebrow">챕터 8</p>
+      <h1>쓴 값과 출처</h1>
+      <p class="lead">모든 수치는 이 페이지의 data.json에서 온다. 계수는 근사식 보고서(20261206_thread_formula)의 data.json과 같다.</p>
+      <div class="dataset">
+        <div class="cap"><b>우리 노트북의 q별 결과</b> 생략 없음</div>
+        <div class="body" tabindex="0" role="region" aria-label="q별 결과 전량" id="t-all"></div>
+      </div>
+      <h2>출처</h2>
+      <ul>
+        <li><a data-href="src.comment" href="https://github.com/pproject8/p-project8/issues/94#issuecomment-7447240793">#94 결과 코멘트</a>: 계수를 뽑은 측정값</li>
+        <li><a href="https://github.com/pproject8/p-project8/issues/72">#72</a>: 코어 구성을 넣으면 최적 스레드를 알려 주는 도구</li>
+        <li><a data-href="src.formula70" href="https://github.com/pproject8/p-project8/issues/70#issuecomment-7448651115">#70 코멘트</a>: 요청 시간 식</li>
+        <li>근사식 보고서: <a href="../20261206_thread_formula/report.html">reports/20261206_thread_formula</a></li>
+      </ul>
+    </section>
+  </div>
+</main>
+
+<div class="pbar" id="pbar" aria-label="발표 컨트롤" role="toolbar">
+  <button id="p-prev" aria-label="이전 (← / PageUp)">←</button>
+  <div class="p-track" aria-hidden="true"><div class="p-bar" id="p-bar"></div></div>
+  <span class="p-count" id="p-count"></span>
+  <button id="p-next" aria-label="다음 (→ / PageDown / Space)">→</button>
+  <button id="p-exit">종료 Esc</button>
+</div>
+
+<div class="blackout" id="blackout" aria-hidden="true"></div>
+
+<div class="sr-live" id="sr-live" aria-live="polite" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;"></div>
+
+<script id="data" type="application/json">{
+ "coef": {
+  "a": 0.8361355751267681,
+  "b": 0.23368694955964775,
+  "c": 0.05264211369095273,
+  "d": 0.6842105263157894,
+  "f": 0.05216165413533835,
+  "g": 0.05733082706766912,
+  "alpha": 0.6301450992004738,
+  "beta": 0.3698549007995262,
+  "b_ratio": 0.2794845196297479,
+  "f_ratio": 0.07623626373626376,
+  "c_ratio": 0.06295882540695814,
+  "g_ratio": 0.08379120879120873
+ },
+ "src": {
+  "comment": "https://github.com/pproject8/p-project8/issues/94#issuecomment-7447240793",
+  "formula70": "https://github.com/pproject8/p-project8/issues/70#issuecomment-7448651115"
+ },
+ "Q": [
+  50,
+  55,
+  60,
+  65,
+  70,
+  75,
+  80,
+  85,
+  90,
+  95,
+  100
+ ],
+ "ours": [
+  {
+   "q": 50,
+   "n": 2.740398495003965,
+   "seg": "P",
+   "int": 3,
+   "rel_int": 54.27437785819053
+  },
+  {
+   "q": 55,
+   "n": 3.0440766990311934,
+   "seg": "P",
+   "int": 3,
+   "rel_int": 54.27437785819053
+  },
+  {
+   "q": 60,
+   "n": 3.34783632286146,
+   "seg": "P",
+   "int": 3,
+   "rel_int": 54.27437785819053
+  },
+  {
+   "q": 65,
+   "n": 3.651658873234873,
+   "seg": "P",
+   "int": 4,
+   "rel_int": 70.73164645531686
+  },
+  {
+   "q": 70,
+   "n": 3.955531058484476,
+   "seg": "P",
+   "int": 4,
+   "rel_int": 70.73164645531686
+  },
+  {
+   "q": 75,
+   "n": 5.314145311247317,
+   "seg": "E",
+   "int": 5,
+   "rel_int": 73.99170681923862
+  },
+  {
+   "q": 80,
+   "n": 6.904648105667517,
+   "seg": "E",
+   "int": 7,
+   "rel_int": 80.29455659514923
+  },
+  {
+   "q": 85,
+   "n": 8.547084056249254,
+   "seg": "E",
+   "int": 9,
+   "rel_int": 86.3529752335205
+  },
+  {
+   "q": 90,
+   "n": 10.238014462052249,
+   "seg": "E",
+   "int": 10,
+   "rel_int": 89.30441061722101
+  },
+  {
+   "q": 95,
+   "n": 11.974002289262863,
+   "seg": "E",
+   "int": 12,
+   "rel_int": 95.07395404713067
+  },
+  {
+   "q": 100,
+   "n": 16.0,
+   "seg": "HT",
+   "int": 16,
+   "rel_int": 100.0
+  }
+ ],
+ "cpus": [
+  {
+   "name": "i5-1235U",
+   "P": 2,
+   "E": 8,
+   "H": 2,
+   "N": 12,
+   "n80": 6.312538171473666,
+   "c80": 6,
+   "s80": "E",
+   "n90": 8.58245889390253,
+   "c90": 9,
+   "s90": "E"
+  },
+  {
+   "name": "i7-1260P (우리 노트북)",
+   "P": 4,
+   "E": 8,
+   "H": 4,
+   "N": 16,
+   "n80": 6.904648105667517,
+   "c80": 7,
+   "s80": "E",
+   "n90": 10.238014462052249,
+   "c90": 10,
+   "s90": "E"
+  },
+  {
+   "name": "i7-12700H",
+   "P": 6,
+   "E": 8,
+   "H": 6,
+   "N": 20,
+   "n80": 7.497107884279266,
+   "c80": 7,
+   "s80": "E",
+   "n90": 11.883475424974414,
+   "c90": 12,
+   "s90": "E"
+  },
+  {
+   "name": "i9-13980HX",
+   "P": 8,
+   "E": 16,
+   "H": 8,
+   "N": 32,
+   "n80": 14.054318448641244,
+   "c80": 14,
+   "s80": "E",
+   "n90": 20.64589699591724,
+   "c90": 21,
+   "s90": "E"
+  },
+  {
+   "name": "Core Ultra 7 258V",
+   "P": 4,
+   "E": 4,
+   "H": 0,
+   "N": 8,
+   "n80": 3.7538212072843686,
+   "c80": 4,
+   "s80": "P",
+   "n90": 5.319219405082535,
+   "c90": 5,
+   "s90": "E"
+  },
+  {
+   "name": "i7-1165G7",
+   "P": 4,
+   "E": 0,
+   "H": 4,
+   "N": 8,
+   "n80": 3.367453642256685,
+   "c80": 3,
+   "s80": "P",
+   "n90": 3.8256646286353724,
+   "c90": 4,
+   "s90": "P"
+  }
+ ],
+ "o90": {
+  "q": 90,
+  "n": 10.238014462052249,
+  "seg": "E",
+  "int": 10,
+  "rel_int": 89.30441061722101
+ },
+ "o80": {
+  "q": 80,
+  "n": 6.904648105667517,
+  "seg": "E",
+  "int": 7,
+  "rel_int": 80.29455659514923
+ },
+ "o100": {
+  "q": 100,
+  "n": 16.0,
+  "seg": "HT",
+  "int": 16,
+  "rel_int": 100.0
+ },
+ "o50": {
+  "q": 50,
+  "n": 2.740398495003965,
+  "seg": "P",
+  "int": 3,
+  "rel_int": 54.27437785819053
+ },
+ "meas": {
+  "rel10": 91.0,
+  "rel8": 81.1
+ }
+}</script>
+<script>
+/* 보고서 차트: 인라인 SVG, 외부 의존 없음. 20261031_mac_m4_pilot/report.html 에서 떼어 냄.
+   Charts.bar({mount, items:[{label,value,err,color,strong,note}], unit, digits, max, aria})
+   Charts.line({mount, x:[..], series:[{name,values,color}], xLabel, yLabel, ref, refLabel, aria})
+   Charts.table(mount, cols, rows). .viz-tip, .legend CSS 는 report.html 의 style 에서 함께 가져온다 */
+var Charts = (function () {
+  var NS = 'http://www.w3.org/2000/svg';
+  var C = { surface: '#FBFCFD', grid: '#e1e0d9', axis: '#c3c2b7', ink: '#1A2530', muted: '#5C6A75', faint: '#6E7D87',
+            s1: '#2a78d6', s2: '#eb6834', s3: '#1baf7a', gray: '#c3c2b7' };
+  function el(tag, attrs, parent) { var e = document.createElementNS(NS, tag); for (var k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.appendChild(e); return e; }
+  function txt(parent, x, y, s, attrs) { var t = el('text', Object.assign({ x: x, y: y, 'font-family': 'inherit' }, attrs || {}), parent); t.textContent = s; return t; }
+  function niceStep(raw) { var p = Math.pow(10, Math.floor(Math.log10(raw))); var n = raw / p; var m = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10; return m * p; }
+  function scale(max, n) { var step = niceStep(max / (n || 4)); var top = Math.ceil(max / step) * step; var t = []; for (var v = 0; v <= top + 1e-9; v += step) t.push(+v.toFixed(6)); return { top: top, ticks: t }; }
+  function fmt(v, d) { if (v == null || isNaN(v)) return '–'; return Number(v).toLocaleString('ko-KR', { maximumFractionDigits: d == null ? 1 : d, minimumFractionDigits: 0 }); }
+
+  var tip = document.createElement('div'); tip.className = 'viz-tip'; tip.setAttribute('role', 'status'); document.body.appendChild(tip);
+  function showTip(html, x, y) { tip.innerHTML = html; tip.style.display = 'block'; var w = tip.offsetWidth, h = tip.offsetHeight; var px = x + 14, py = y + 14; if (px + w > window.innerWidth - 8) px = x - w - 14; if (py + h > window.innerHeight - 8) py = y - h - 14; tip.style.left = px + 'px'; tip.style.top = py + 'px'; }
+  function hideTip() { tip.style.display = 'none'; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+  /* 가로 막대. items: [{label, value, err, color, note}] */
+  function bar(o) {
+    var mount = typeof o.mount === 'string' ? document.querySelector(o.mount) : o.mount;
+    var items = o.items, W = o.width || 560, rowH = o.rowH || 34, padL = o.padL || 120, padR = 70, padT = 10, padB = 28;
+    var H = padT + items.length * rowH + padB;
+    var svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': o.aria || o.title || '' }, mount);
+    var max = o.max || Math.max.apply(null, items.map(function (d) { return (d.value || 0) + (d.err || 0); }));
+    var sc = scale(max, 4), x0 = padL, x1 = W - padR, xs = function (v) { return x0 + (v / sc.top) * (x1 - x0); };
+    sc.ticks.forEach(function (t) { var x = xs(t); el('line', { x1: x, x2: x, y1: padT, y2: H - padB, stroke: C.grid, 'stroke-width': 1 }, svg); txt(svg, x, H - 8, fmt(t, 0), { 'text-anchor': 'middle', 'font-size': 11, fill: C.faint }); });
+    el('line', { x1: x0, x2: x0, y1: padT, y2: H - padB, stroke: C.axis, 'stroke-width': 1 }, svg);
+    items.forEach(function (d, i) {
+      var y = padT + i * rowH + rowH / 2, h = 20, col = d.color || o.color || C.s1;
+      txt(svg, x0 - 10, y + 4, d.label, { 'text-anchor': 'end', 'font-size': 13, fill: C.ink, 'font-weight': d.strong ? 650 : 400 });
+      var w = Math.max(0, xs(d.value) - x0);
+      var r = Math.min(4, w / 2);
+      var path = 'M' + x0 + ' ' + (y - h / 2) + ' H' + (x0 + w - r) + ' a' + r + ' ' + r + ' 0 0 1 ' + r + ' ' + r + ' V' + (y + h / 2 - r) + ' a' + r + ' ' + r + ' 0 0 1 -' + r + ' ' + r + ' H' + x0 + ' Z';
+      el('path', { d: path, fill: col }, svg);
+      if (d.err) { var e0 = xs(d.value - d.err), e1 = xs(d.value + d.err); el('line', { x1: e0, x2: e1, y1: y, y2: y, stroke: C.ink, 'stroke-width': 1.5 }, svg); el('line', { x1: e0, x2: e0, y1: y - 5, y2: y + 5, stroke: C.ink, 'stroke-width': 1.5 }, svg); el('line', { x1: e1, x2: e1, y1: y - 5, y2: y + 5, stroke: C.ink, 'stroke-width': 1.5 }, svg); }
+      txt(svg, xs(d.value + (d.err || 0)) + 8, y + 4, fmt(d.value, o.digits) + (o.unit ? ' ' + o.unit : ''), { 'font-size': 12.5, fill: C.ink, 'font-variant-numeric': 'tabular-nums' });
+      var hit = el('rect', { x: 0, y: padT + i * rowH, width: W, height: rowH, fill: 'transparent' }, svg);
+      hit.addEventListener('pointermove', function (ev) { showTip('<b>' + esc(fmt(d.value, 2)) + (o.unit ? ' ' + esc(o.unit) : '') + '</b>' + (d.err ? ' <span class="m">± ' + esc(fmt(d.err, 2)) + '</span>' : '') + '<br><span class="m">' + esc(d.label) + (d.note ? ' · ' + esc(d.note) : '') + '</span>', ev.clientX, ev.clientY); });
+      hit.addEventListener('pointerleave', hideTip);
+    });
+    if (o.xLabel) txt(svg, x1, H - 8, o.xLabel, { 'text-anchor': 'end', 'font-size': 11, fill: C.faint });
+    return svg;
+  }
+
+  /* 꺾은선. x: [..], series: [{name, values, color}] */
+  function line(o) {
+    var mount = typeof o.mount === 'string' ? document.querySelector(o.mount) : o.mount;
+    var W = o.width || 560, H = o.height || 260, padL = 52, padR = 90, padT = 30, padB = 36;
+    var svg = el('svg', { viewBox: '0 0 ' + W + ' ' + H, role: 'img', 'aria-label': o.aria || '' }, mount);
+    var all = []; o.series.forEach(function (s) { s.values.forEach(function (v) { if (v != null) all.push(v); }); });
+    if (!all.length) { txt(svg, W / 2, H / 2, '데이터 없음', { 'text-anchor': 'middle', 'font-size': 13, fill: C.faint }); return svg; }
+    var max = o.max || Math.max.apply(null, all); var sc = scale(max, 4);
+    var xs = function (i) { return padL + (o.x.length === 1 ? 0 : i / (o.x.length - 1)) * (W - padL - padR); };
+    var ys = function (v) { return padT + (1 - v / sc.top) * (H - padT - padB); };
+    sc.ticks.forEach(function (t) { el('line', { x1: padL, x2: W - padR, y1: ys(t), y2: ys(t), stroke: C.grid }, svg); txt(svg, padL - 8, ys(t) + 4, fmt(t, 0), { 'text-anchor': 'end', 'font-size': 11, fill: C.faint }); });
+    el('line', { x1: padL, x2: W - padR, y1: ys(0), y2: ys(0), stroke: C.axis }, svg);
+    o.x.forEach(function (xv, i) { txt(svg, xs(i), H - 14, String(xv), { 'text-anchor': 'middle', 'font-size': 11.5, fill: C.muted }); });
+    if (o.xLabel) txt(svg, W - padR + 14, H - 14, o.xLabel, { 'text-anchor': 'start', 'font-size': 11, fill: C.faint });
+    if (o.yLabel) txt(svg, padL - 8, 12, o.yLabel, { 'text-anchor': 'end', 'font-size': 11, fill: C.faint });
+    if (o.ref != null) { el('line', { x1: padL, x2: W - padR, y1: ys(o.ref), y2: ys(o.ref), stroke: C.axis, 'stroke-width': 1 }, svg); txt(svg, W - padR + 6, ys(o.ref) + 4, o.refLabel || '', { 'font-size': 11, fill: C.faint }); }
+    o.series.forEach(function (s) {
+      var pts = s.values.map(function (v, i) { return v == null ? null : [xs(i), ys(v)]; }).filter(Boolean);
+      el('path', { d: pts.map(function (p, i) { return (i ? 'L' : 'M') + p[0] + ' ' + p[1]; }).join(' '), fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
+      pts.forEach(function (p) { el('circle', { cx: p[0], cy: p[1], r: 6, fill: C.surface }, svg); el('circle', { cx: p[0], cy: p[1], r: 4, fill: s.color }, svg); });
+      var last = pts[pts.length - 1];
+      if (last && s.label !== false) txt(svg, last[0] + 10, last[1] + 4, s.name, { 'font-size': 12, fill: C.ink, 'font-weight': 600 });
+    });
+    var cross = el('line', { x1: 0, x2: 0, y1: padT, y2: H - padB, stroke: C.ink, 'stroke-width': 1, opacity: 0 }, svg);
+    var hit = el('rect', { x: padL, y: padT, width: W - padL - padR, height: H - padT - padB, fill: 'transparent' }, svg);
+    hit.addEventListener('pointermove', function (ev) {
+      var r = svg.getBoundingClientRect(); var px = (ev.clientX - r.left) / r.width * W; var i = 0, best = 1e9;
+      o.x.forEach(function (_, k) { var d = Math.abs(xs(k) - px); if (d < best) { best = d; i = k; } });
+      cross.setAttribute('x1', xs(i)); cross.setAttribute('x2', xs(i)); cross.setAttribute('opacity', 0.5);
+      var rows = o.series.map(function (s) { return '<div><i style="background:' + s.color + '"></i><b>' + esc(fmt(s.values[i], 1)) + '</b> <span class="m">' + esc(s.name) + '</span></div>'; }).join('');
+      showTip('<div class="m">' + esc(o.xLabel ? o.xLabel + ' ' : '') + esc(o.x[i]) + '</div>' + rows, ev.clientX, ev.clientY);
+    });
+    hit.addEventListener('pointerleave', function () { cross.setAttribute('opacity', 0); hideTip(); });
+    if (o.series.length >= 2) { var lg = document.createElement('div'); lg.className = 'legend'; o.series.forEach(function (s) { var it = document.createElement('span'); var k = document.createElement('i'); k.style.background = s.color; it.appendChild(k); it.appendChild(document.createTextNode(s.name)); lg.appendChild(it); }); mount.appendChild(lg); }
+    return svg;
+  }
+
+  /* 표 쌍둥이 */
+  function table(mount, cols, rows) {
+    mount = typeof mount === 'string' ? document.querySelector(mount) : mount;
+    var t = document.createElement('table'), th = document.createElement('tr');
+    cols.forEach(function (c) { var h = document.createElement('th'); h.textContent = c; th.appendChild(h); });
+    t.appendChild(document.createElement('thead')).appendChild(th);
+    var tb = document.createElement('tbody');
+    rows.forEach(function (r) { var tr = document.createElement('tr'); r.forEach(function (v) { var td = document.createElement('td'); td.textContent = v == null ? '–' : String(v); tr.appendChild(td); }); tb.appendChild(tr); });
+    t.appendChild(tb); mount.appendChild(t); return t;
+  }
+  return { bar: bar, line: line, table: table, fmt: fmt, C: C };
+})();
+
+</script>
+<script>
+(function () {
+  var D = JSON.parse(document.getElementById('data').textContent);
+  function get(path) { var v = D; path.split('.').forEach(function (k) { v = v == null ? v : v[k]; }); return v; }
+  Array.prototype.forEach.call(document.querySelectorAll('[data-v]'), function (n) {
+    var v = get(n.getAttribute('data-v')), d = +n.getAttribute('data-d');
+    n.textContent = (typeof v === 'number') ? v.toFixed(d).replace('-', '−') : String(v);
+  });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-href]'), function (n) { n.href = get(n.getAttribute('data-href')); });
+  var k = D.coef, al = k.alpha, be = k.beta;
+  function segs(P, E, H) {
+    var Ap = 1 + k.a * (P - 1), Ad = 1 + k.d * (P - 1), s = [[1, P - 1, 1, 1, k.a, k.d]];
+    if (E) s.push([P, E, Ap, Ad, k.b, k.f]);
+    if (H) s.push([P + E, H, Ap + k.b * E, Ad + k.f * E, k.c, k.g]);
+    return s;
+  }
+  function time(n, P, E, H) { var s = segs(P, E, H); for (var i = 0; i < s.length; i++) { var g = s[i]; if (n <= g[0] + g[1] + 1e-12) { var x = n - g[0]; return al / (g[2] + g[4] * x) + be / (g[3] + g[5] * x); } } }
+  function solve(P, E, H, q) {
+    var N = P + E + H, Tt = time(N, P, E, H) / q;
+    if (time(1, P, E, H) <= Tt) return 1;
+    var s = segs(P, E, H);
+    for (var i = 0; i < s.length; i++) { var g = s[i];
+      if (time(g[0] + g[1], P, E, H) <= Tt + 1e-15) {
+        var A = Tt * g[4] * g[5], B = Tt * (g[2] * g[5] + g[3] * g[4]) - al * g[5] - be * g[4], C = Tt * g[2] * g[3] - al * g[3] - be * g[2];
+        return g[0] + (-B + Math.sqrt(B * B - 4 * A * C)) / (2 * A);
+      } }
+    return N;
+  }
+  function cfg(n, P, E, H) { var p = Math.min(n, P), e = Math.min(Math.max(n - P, 0), E), h = Math.max(n - P - E, 0);
+    return 'P코어 ' + p + (e ? ' + E코어 ' + e : '') + (h ? ' + 하이퍼스레드 ' + h : ''); }
+  document.getElementById('o90-cfg').textContent = cfg(D.o90.int, 4, 8, 4);
+  var C = Charts.C, f = function (v, d) { return Number(v).toFixed(d); };
+  Charts.line({ mount: '#c-q', x: D.Q.map(function (q) { return q + '%'; }), xLabel: 'q', yLabel: '스레드', max: 16, aria: 'q별 추천 스레드',
+    series: [{ name: '연속값 n*', values: D.ours.map(function (r) { return r.n; }), color: C.s1 }, { name: '반올림 답', values: D.ours.map(function (r) { return r.int; }), color: C.s2 }] });
+  var segName = { P: 'P코어', E: 'E코어', HT: '하이퍼스레드' };
+  var qrows = D.ours.map(function (r) { return [r.q + '%', f(r.n, 4), r.int, cfg(r.int, 4, 8, 4), segName[r.seg], f(r.rel_int, 1)]; });
+  var qcols = ['q', '연속값 n*', '반올림 답', '추천 구성', '답의 구간', '반올림 답의 예상 성능 %'];
+  Charts.table('#t-q', qcols, qrows); Charts.table('#t-all', qcols, qrows);
+  Charts.bar({ mount: '#c-cpu', digits: 0, unit: '', aria: 'CPU별 추천 스레드', padL: 190, rowH: 28,
+    items: D.cpus.map(function (c) { return { label: c.name, value: c.c90, color: c.name.indexOf('1260P') >= 0 ? C.s2 : C.s1 }; }) });
+  Charts.table('#t-cpu', ['CPU', 'P', 'E', 'H', '전체', '80% n*', '80% 반올림 답', '90% n*', '90% 반올림 답'],
+    D.cpus.map(function (c) { return [c.name, c.P, c.E, c.H, c.N, f(c.n80, 2), c.c80, f(c.n90, 2), c.c90]; }));
+  var ids = ['in-p', 'in-e', 'in-h', 'in-q'], out = document.getElementById('out');
+  function calc() {
+    var P = +document.getElementById('in-p').value, E = +document.getElementById('in-e').value, H = +document.getElementById('in-h').value, q = +document.getElementById('in-q').value;
+    if (!(P >= 1) || E < 0 || H < 0 || H > P || !(q >= 50 && q <= 100)) { out.textContent = 'P는 1 이상, H는 P 이하, q는 50~100으로 넣는다.'; return; }
+    var n = solve(P, E, H, q / 100), N = P + E + H, c = Math.min(N, Math.max(1, Math.floor(n + 0.5)));
+    out.textContent = '연속값 ' + n.toFixed(2) + ', 추천 ' + c + '스레드 (' + cfg(c, P, E, H) + '), 예상 성능 ' + (time(N, P, E, H) / time(c, P, E, H) * 100).toFixed(1) + '%';
+  }
+  ids.forEach(function (id) { document.getElementById(id).addEventListener('input', calc); }); calc();
+})();
+</script>
+<script>
+(function () {
+  var chapters = Array.prototype.slice.call(document.querySelectorAll('.chapter'));
+  var nav = document.getElementById('chapnav');
+  var bar = document.getElementById('bar');
+  var pBar = document.getElementById('p-bar');
+  var count = document.getElementById('count');
+  var pCount = document.getElementById('p-count');
+  var sidebar = document.getElementById('sidebar');
+  var scrim = document.getElementById('scrim');
+  var toggle = document.getElementById('nav-toggle');
+  var live = document.getElementById('sr-live');
+  var blackout = document.getElementById('blackout');
+  var reduceMQ = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+  var mobileMQ = window.matchMedia ? window.matchMedia('(max-width: 900px)') : { matches: false };
+  var idx = 0;
+  var groups = [];
+
+  chapters.forEach(function (ch, i) {
+    if (!ch.id) ch.id = 'ch-' + (i + 1);
+    var h1 = ch.querySelector('h1'); if (h1) h1.setAttribute('tabindex', '-1');
+    var item = document.createElement('div'); item.className = 'nav-item';
+    var btn = document.createElement('button'); btn.className = 'nav-ch';
+    btn.textContent = (i + 1) + '. ' + (ch.getAttribute('data-title') || ('챕터 ' + (i + 1)));
+    btn.addEventListener('click', function () { go(i); });
+    item.appendChild(btn);
+
+    var subWrap = document.createElement('div'); subWrap.className = 'nav-subs';
+    var subs = [];
+    Array.prototype.slice.call(ch.querySelectorAll('h2')).forEach(function (h, j) {
+      if (!h.id) h.id = 'ch-' + (i + 1) + '-s' + (j + 1);   /* 챕터 접두사 hyphen 통일 → 딥링크가 챕터로 매칭됨 */
+      var a = document.createElement('a'); a.className = 'nav-sub'; a.href = '#' + h.id;
+      a.textContent = h.textContent;
+      a.addEventListener('click', function (e) {
+        e.preventDefault(); go(i);
+        h.scrollIntoView({ behavior: reduceMQ.matches ? 'auto' : 'smooth', block: 'start' });
+        if (history.replaceState && location.protocol !== 'file:') history.replaceState(null, '', '#' + h.id);
+        setSub(a); closeDrawer();
+      });
+      subWrap.appendChild(a); subs.push({ a: a, el: h });
+    });
+    item.appendChild(subWrap);
+    nav.appendChild(item);
+
+    var foot = document.createElement('div'); foot.className = 'ch-foot';
+    foot.innerHTML = '<button class="prev">← 이전</button><button class="next">다음 →</button>';
+    ch.appendChild(foot);
+    foot.querySelector('.prev').addEventListener('click', function () { go(i - 1); });
+    foot.querySelector('.next').addEventListener('click', function () { go(i + 1); });
+
+    groups.push({ item: item, btn: btn, subs: subs, h1: h1 });
+  });
+
+  function setSub(a) {
+    var cur = document.querySelectorAll('.nav-sub.cur');
+    Array.prototype.forEach.call(cur, function (x) { x.classList.remove('cur'); x.removeAttribute('aria-current'); });
+    if (a) { a.classList.add('cur'); a.setAttribute('aria-current', 'location'); }
+  }
+  function closeDrawer() { sidebar.classList.remove('open'); document.body.classList.remove('drawer-open'); syncDrawer(); }
+  function syncDrawer() {
+    var open = sidebar.classList.contains('open');
+    if (toggle) { toggle.setAttribute('aria-expanded', String(open)); toggle.setAttribute('aria-label', open ? '목차 닫기' : '목차 열기'); }
+    // 모바일에서 닫힌 서랍은 접근성 트리·탭 순서에서 제거(transform 만으론 포커스가 남는다)
+    if (mobileMQ.matches && !open) sidebar.setAttribute('inert', ''); else sidebar.removeAttribute('inert');
+  }
+
+  function go(i) {
+    if (i < 0 || i >= chapters.length) return;
+    idx = i;
+    chapters.forEach(function (ch, k) { ch.classList.toggle('active', k === i); });
+    groups.forEach(function (g, k) {
+      var on = k === i;
+      g.item.classList.toggle('on', on);
+      if (on) g.btn.setAttribute('aria-current', 'true'); else g.btn.removeAttribute('aria-current');
+    });
+    chapters[i].querySelector('.prev').disabled = (i === 0);
+    chapters[i].querySelector('.next').disabled = (i === chapters.length - 1);
+    var pct = ((i + 1) / chapters.length * 100) + '%';
+    bar.style.width = pct; if (pBar) pBar.style.width = pct;
+    var label = (i + 1) + ' / ' + chapters.length;
+    count.textContent = label; if (pCount) pCount.textContent = label;
+    setSub(null);
+    if (history.replaceState && location.protocol !== 'file:') history.replaceState(null, '', '#' + chapters[i].id);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    // 챕터가 통째로 바뀌었음을 스크린리더에 알리고 포커스를 제목으로 이동
+    var g = groups[i];
+    if (g && g.h1) g.h1.focus({ preventScroll: true });
+    if (live) live.textContent = (chapters[i].getAttribute('data-title') || label) + ' — ' + label;
+  }
+
+  var NEXT = { 'ArrowRight': 1, 'PageDown': 1 };
+  var PREV = { 'ArrowLeft': 1, 'PageUp': 1 };
+  document.addEventListener('keydown', function (e) {
+    var t = e.target || {};
+    if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') return;
+    // 블랙아웃 중엔 아무 키나 해제(B/W/Esc 포함)
+    if (blackout.classList.contains('on')) { setBlackout(false); if (e.key !== 'b' && e.key !== 'B' && e.key !== 'w' && e.key !== 'W') return; }
+    // 스크롤 영역·펼침 요소 안에서는 네비 키를 가로채지 않는다
+    var inScroller = t.closest && t.closest('.dataset .body, pre, details, summary');
+    if (e.key === 'p' || e.key === 'P') { togglePresent(); return; }
+    if (e.key === 'b' || e.key === 'B') { setBlackout(!blackout.classList.contains('on'), false); return; }
+    if (e.key === 'w' || e.key === 'W') { setBlackout(!blackout.classList.contains('on'), true); return; }
+    if (e.key === 'Escape') {
+      if (document.body.classList.contains('present')) setPresent(false);
+      else closeDrawer();
+      return;
+    }
+    if (e.key === 'Home') { e.preventDefault(); go(0); return; }
+    if (e.key === 'End') { e.preventDefault(); go(chapters.length - 1); return; }
+    if (inScroller) return;
+    var space = e.key === ' ' || e.key === 'Spacebar';
+    if (NEXT[e.key] || (space && !e.shiftKey)) { e.preventDefault(); go(idx + 1); }
+    else if (PREV[e.key] || (space && e.shiftKey)) { e.preventDefault(); go(idx - 1); }
+  });
+
+  if (toggle) toggle.addEventListener('click', function () {
+    sidebar.classList.toggle('open');
+    document.body.classList.toggle('drawer-open', sidebar.classList.contains('open'));
+    syncDrawer();
+  });
+  if (scrim) scrim.addEventListener('click', closeDrawer);
+  if (mobileMQ.addEventListener) mobileMQ.addEventListener('change', syncDrawer);
+
+  function setPresent(on) {
+    document.body.classList.toggle('present', !!on);
+    // CSS 클래스로 사이드바를 숨긴다(로컬 file:// 에서도 동작). 진짜 전체 화면은 http(s) 에서만 시도.
+    var canFs = location.protocol !== 'file:';
+    if (on && canFs && document.documentElement.requestFullscreen) {
+      var pr = document.documentElement.requestFullscreen(); if (pr && pr.catch) pr.catch(function () {});
+    } else if (!on && document.fullscreenElement && document.exitFullscreen) {
+      var pe = document.exitFullscreen(); if (pe && pe.catch) pe.catch(function () {});
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
+  function togglePresent() { setPresent(!document.body.classList.contains('present')); }
+  function setBlackout(on, white) { blackout.classList.toggle('on', !!on); blackout.classList.toggle('white', !!white); }
+
+  var pbtn = document.getElementById('present-btn');
+  if (pbtn) pbtn.addEventListener('click', togglePresent);
+  var pExit = document.getElementById('p-exit');
+  if (pExit) pExit.addEventListener('click', function () { setPresent(false); });
+  var pPrev = document.getElementById('p-prev');
+  if (pPrev) pPrev.addEventListener('click', function () { go(idx - 1); });
+  var pNext = document.getElementById('p-next');
+  if (pNext) pNext.addEventListener('click', function () { go(idx + 1); });
+  if (blackout) blackout.addEventListener('click', function () { setBlackout(false); });
+  document.addEventListener('fullscreenchange', function () {
+    if (!document.fullscreenElement) document.body.classList.remove('present');
+  });
+
+  window.addEventListener('scroll', function () {
+    var g = groups[idx]; if (!g || !g.subs.length) return;
+    var cur = null, y = window.scrollY + 120;
+    g.subs.forEach(function (s) { if (s.el.offsetTop <= y) cur = s.a; });
+    setSub(cur);
+  }, { passive: true });
+
+  var start = 0;
+  var m = (location.hash || '').match(/ch-(\d+)/);
+  if (m) start = Math.min(chapters.length - 1, Math.max(0, parseInt(m[1], 10) - 1));
+  syncDrawer();
+  go(start);
+})();
+</script>
