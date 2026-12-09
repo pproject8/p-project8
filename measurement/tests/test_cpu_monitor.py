@@ -129,6 +129,16 @@ class CpuMonitorTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform.startswith("linux"), "Linux process monitoring")
 class LoadingBoundaryTests(unittest.TestCase):
+    def test_measurement_boundary_is_after_internal_warmup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = "import sys,time; print('llama-bench: benchmark 1/1: warmup prompt run',file=sys.stderr,flush=True); time.sleep(.25); print('llama-bench: benchmark 1/1: prompt run 1/3',file=sys.stderr,flush=True); time.sleep(.25)"
+            result = run_monitored([sys.executable, '-c', code], Path(tmp)/'monitor.csv', {}, 5, interval=.1)
+            summary = result.monitor_summary
+            self.assertEqual(summary['measurement']['status'], 'ok')
+            self.assertGreaterEqual(summary['measurement']['start_s'], .25)
+            self.assertGreater(summary['measurement']['start_s'], summary['loading']['startup_to_warmup_s'])
+            self.assertEqual(summary['power']['measurement_start_s'], summary['measurement']['start_s'])
+
     def test_marker_bounds_exclude_later_computation(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "monitor.csv"
@@ -140,6 +150,8 @@ class LoadingBoundaryTests(unittest.TestCase):
             self.assertLess(loading["lower_bound_s"], loading["upper_bound_s"])
             self.assertLess(loading["upper_bound_s"], result.monitor_summary["elapsed_s"])
             self.assertIn("warmup prompt run", result.stderr)
+            self.assertEqual(result.monitor_summary['measurement']['status'], 'marker_missing')
+            self.assertIsNone(result.monitor_summary['power']['package']['measurement']['mean_w'])
 
     def test_missing_marker_is_null_even_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:

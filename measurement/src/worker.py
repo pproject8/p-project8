@@ -16,6 +16,7 @@ from pathlib import Path
 import yaml
 import notify
 from cpu_monitor import MONITOR_FIELDS, run_monitored
+from power_monitor import attach_token_energy
 from cpu_affinity import validate_cpus
 from ttft import run_ttft, validate_options, METHOD as TTFT_METHOD
 from model_loading import validate_loading, check_cold_cache_ready, run_loading, METHOD as LOADING_METHOD
@@ -334,6 +335,7 @@ def run_request(request_path, settings, req_id=None, on_condition_failed=None, o
                     row['load_mode'] = mode
                 if cpus is not None:
                     row['cpus'] = cpus
+            attach_token_energy(summary, rows)
             append_rows(results_csv, rows, fields)
             meta["ok"] += 1
             write_json(out_dir / "meta.json", meta)

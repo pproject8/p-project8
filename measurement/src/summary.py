@@ -84,6 +84,10 @@ def show(folder):
         print("  CPU 온도 시작 / 평균 / 최고: " + " / ".join(
             number(value, " °C") for value in values
         ))
+        power = condition.get("power") or {}
+        package = power.get("package") or {}
+        print("  패키지 전력 평균 / 최고: " + number(package.get("mean_w"), " W") + " / " + number(package.get("max_w"), " W"))
+        print("  토큰당 에너지 추정  : " + number(package.get("joules_per_token"), " J/tok", 4))
         memory = condition.get("memory", {})
         print("  RSS 평균 / 관측 최대: " + gib(memory.get("mean_sample_rss_bytes")) + " / " + gib(memory.get("max_observed_rss_bytes")))
         print("  스왑 관측 최대      : " + gib(memory.get("max_observed_swap_bytes")))
